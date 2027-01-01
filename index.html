@@ -89,6 +89,8 @@
     border-radius:6px; cursor:pointer;
   }
   .segmented button.active{background:var(--gold); color:#1a1305; border-color:var(--gold); font-weight:600;}
+  .segmented.wrap-2{flex-wrap:wrap;}
+  .segmented.wrap-2 button{flex:1 1 45%; font-size:11.5px; padding:9px 4px;}
 
   .icon-row{display:flex; gap:8px;}
   .icon-row button{
@@ -165,6 +167,16 @@
     </div>
 
     <div class="field">
+      <label>Mode caméra</label>
+      <div class="segmented wrap-2" id="cam-buttons">
+        <button data-cam="wide" class="active">Plan large</button>
+        <button data-cam="embedded">Caméra embarquée</button>
+        <button data-cam="cut">Cut → serré</button>
+        <button data-cam="continuous">Zoom continu</button>
+      </div>
+    </div>
+
+    <div class="field">
       <label>Icône du trajet</label>
       <div class="icon-row" id="icon-buttons">
         <button data-icon="✈️" class="active">✈️</button>
@@ -209,11 +221,13 @@ let dep = null, arr = null; // {name, lon, lat}
 let stops = []; // [{id, name, lon, lat}]
 let stopCounter = 0;
 let zoomLevel = 'monde';
+let camMode = 'wide';
 let iconChar = '✈️';
 let duration = 5000;
 let projection, pathGenerator;
 let depScreenPos = null, arrScreenPos = null;
 let animHandle = null;
+let currentScale = 1; // camera zoom factor of the frame being drawn, so markers/icon/lines keep a constant on-screen size
 
 const COLORS = {
   ocean: '#cfe3df', land: '#efe6d3', landStroke: 'rgba(30,26,18,0.18)',
@@ -321,34 +335,67 @@ function coordAtT(segs, T){
 function drawMarker(pt, color, label){
   const pos = projection([pt.lon, pt.lat]);
   if(!pos) return;
+  const k = 1/currentScale; // keep marker/label a constant on-screen size regardless of camera zoom
   ctx.beginPath();
-  ctx.arc(pos[0], pos[1], 9, 0, 2*Math.PI);
+  ctx.arc(pos[0], pos[1], 9*k, 0, 2*Math.PI);
   ctx.fillStyle = '#f2ede0';
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(pos[0], pos[1], 5.5, 0, 2*Math.PI);
+  ctx.arc(pos[0], pos[1], 5.5*k, 0, 2*Math.PI);
   ctx.fillStyle = color;
   ctx.fill();
-  ctx.font = '600 22px "IBM Plex Mono", monospace';
+  ctx.font = `600 ${22*k}px "IBM Plex Mono", monospace`;
   ctx.fillStyle = '#201f1b';
   ctx.textAlign = 'center';
-  ctx.fillText(label, pos[0], pos[1]-20);
+  ctx.fillText(label, pos[0], pos[1]-20*k);
 }
 
-// zoom "takeoff / landing" pulse: zooms toward departure at start, toward arrival at end
-function getZoomTransform(t){
-  const AMOUNT = 0.06; // "quelques pourcentages"
-  const WINDOW = 0.12;
-  const easeOut = x => 1 - Math.pow(1-x, 3);
-  if(t < WINDOW && depScreenPos){
-    const p = 1 - easeOut(t/WINDOW);
-    return { scale: 1 + AMOUNT*p, focus: depScreenPos };
+// Camera engine — 4 modes, all expressed as a single scale+pan transform
+// applied on top of the base d3 projection (so land/route/markers stay correct).
+const TIGHT_ZOOM = 3.2;       // "zoom plus prononcé" — used by embedded/cut/continuous
+const PULSE_AMOUNT = TIGHT_ZOOM - 1; // start/end already at a tight regional zoom, not a soft pulse
+const PULSE_WINDOW = 0.06;    // "très rapide" — quick zoom-out then quick zoom-in
+const CUT_POINT = 0.18;       // fraction of the animation where "Cut → serré" cuts
+
+function easeOutCubic(x){ return 1 - Math.pow(1-x, 3); }
+function easeInOutCubic(x){ return x < 0.5 ? 4*x*x*x : 1 - Math.pow(-2*x+2,3)/2; }
+
+function computeCameraTransform(t, currentScreenPos){
+  const center = [canvas.width/2, canvas.height/2];
+  const followPoint = currentScreenPos || center;
+
+  if(camMode === 'embedded'){
+    // icon stays pinned at screen center, the map scrolls underneath it
+    return { S: TIGHT_ZOOM, target: followPoint, center };
   }
-  if(t > 1-WINDOW && arrScreenPos){
-    const p = easeOut((t-(1-WINDOW))/WINDOW);
-    return { scale: 1 + AMOUNT*p, focus: arrScreenPos };
+
+  if(camMode === 'cut'){
+    // wide establishing shot, then a hard cut to the tight follow-cam
+    if(t < CUT_POINT) return { S: 1, target: center, center };
+    return { S: TIGHT_ZOOM, target: followPoint, center };
   }
-  return { scale: 1, focus: null };
+
+  if(camMode === 'continuous'){
+    // smoothly dollies in from the wide shot to the tight follow-cam over the whole clip
+    const blend = easeInOutCubic(t);
+    const S = 1 + (TIGHT_ZOOM - 1) * blend;
+    const target = [
+      center[0] + (followPoint[0]-center[0]) * blend,
+      center[1] + (followPoint[1]-center[1]) * blend
+    ];
+    return { S, target, center };
+  }
+
+  // 'wide' (default): flat view, just a pronounced pulse on takeoff/landing
+  if(t < PULSE_WINDOW && depScreenPos){
+    const p = 1 - easeOutCubic(t/PULSE_WINDOW);
+    return { S: 1 + PULSE_AMOUNT*p, target: depScreenPos, center };
+  }
+  if(t > 1-PULSE_WINDOW && arrScreenPos){
+    const p = easeOutCubic((t-(1-PULSE_WINDOW))/PULSE_WINDOW);
+    return { S: 1 + PULSE_AMOUNT*p, target: arrScreenPos, center };
+  }
+  return { S: 1, target: center, center };
 }
 
 function draw(t){
@@ -357,13 +404,22 @@ function draw(t){
   ctx.fillStyle = COLORS.ocean;
   ctx.fillRect(0,0,W,H);
 
-  const { scale, focus } = getZoomTransform(t);
-  ctx.save();
-  if(focus && scale !== 1){
-    ctx.translate(focus[0], focus[1]);
-    ctx.scale(scale, scale);
-    ctx.translate(-focus[0], -focus[1]);
+  // Compute the route/segment state and the current screen position BEFORE
+  // opening the camera transform, since the camera needs to know where to look.
+  const wp = allWaypoints();
+  let segs = null, current = null, currentScreenPos = null;
+  if(wp.length >= 2){
+    segs = buildSegments().segs;
+    current = coordAtT(segs, t);
+    currentScreenPos = projection(current.coord);
   }
+
+  const { S, target, center } = computeCameraTransform(t, currentScreenPos);
+  currentScale = S;
+  ctx.save();
+  ctx.translate(center[0], center[1]);
+  ctx.scale(S, S);
+  ctx.translate(-target[0], -target[1]);
 
   const depCountry = findCountry(dep);
   const arrCountry = findCountry(arr);
@@ -375,30 +431,26 @@ function draw(t){
     else if(f === arrCountry) ctx.fillStyle = COLORS.arr;
     else ctx.fillStyle = COLORS.land;
     ctx.fill();
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1 / S;
     ctx.strokeStyle = COLORS.landStroke;
     ctx.stroke();
   });
 
-  const wp = allWaypoints();
-  if(wp.length >= 2){
-    const { segs } = buildSegments();
+  if(segs){
     const N = 40; // points per segment for the line
-
-    // draw the route: full segments before current one, partial for current
-    const current = coordAtT(segs, t);
     segs.forEach(s=>{
       const isCurrent = s === current.seg;
       const localMax = isCurrent ? current.local : (s.startFrac + s.frac <= t + 1e-9 ? 1 : 0);
       if(localMax <= 0) return;
       const coords = [];
       const steps = Math.max(1, Math.floor(N*localMax));
-      for(let i=0;i<=steps;i++) coords.push(s.interp(i/N));
+      for(let i=0;i<steps;i++) coords.push(s.interp(i/N));
+      coords.push(s.interp(localMax)); // exact endpoint — garantit que le trait se termine pile où est l'icône
       if(coords.length > 1){
         ctx.beginPath();
         pathGenerator({type:'LineString', coordinates: coords});
-        ctx.setLineDash([10,7]);
-        ctx.lineWidth = 3;
+        ctx.setLineDash([10/currentScale, 7/currentScale]);
+        ctx.lineWidth = 3/currentScale;
         ctx.strokeStyle = COLORS.route;
         ctx.stroke();
         ctx.setLineDash([]);
@@ -431,7 +483,7 @@ function draw(t){
         ctx.save();
         ctx.translate(pos[0], pos[1]);
         if(meta.rotate) ctx.rotate(angleRad);
-        ctx.font = '34px sans-serif';
+        ctx.font = `${34/currentScale}px sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(iconChar, 0, 0);
@@ -584,6 +636,14 @@ document.getElementById('zoom-buttons').addEventListener('click', (e)=>{
   btn.classList.add('active');
   zoomLevel = btn.dataset.zoom;
   buildProjection(); draw(1);
+});
+
+document.getElementById('cam-buttons').addEventListener('click', (e)=>{
+  const btn = e.target.closest('button'); if(!btn) return;
+  document.querySelectorAll('#cam-buttons button').forEach(b=>b.classList.remove('active'));
+  btn.classList.add('active');
+  camMode = btn.dataset.cam;
+  draw(camMode === 'wide' ? 1 : 0);
 });
 
 document.getElementById('icon-buttons').addEventListener('click', (e)=>{
