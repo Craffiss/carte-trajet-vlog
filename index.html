@@ -3,12 +3,23 @@
 ===============================================================================
   CARTE TRAJET VLOG — générateur d'animation de trajet pour motion design
 ===============================================================================
-  Version courante : 2.1
-  Fichier          : carte-trajet-vlog-v2.1.html
+  Version courante : 2.2
+  Fichier          : carte-trajet-vlog-v2.2.html
 
 -------------------------------------------------------------------------------
   HISTORIQUE DES VERSIONS
 -------------------------------------------------------------------------------
+
+  v2.2  — Correction des zoom/dézoom + altitude de croisière
+          ! map.stop() avant l'animation : le fitBounds de l'aperçu continuait
+            de tourner et se battait avec la caméra de l'animation (cause
+            principale des zooms erratiques)
+          ! Bornes du trajet calculées sur longitudes déroulées : un trajet
+            passant près de l'antiméridien produisait des bornes faisant le
+            tour du globe, d'où un dézoom absurde
+          + Zoom de croisière relevé (~50% plus serré) et réglable au slider
+          + Garde-fou sur le zoom large calculé automatiquement
+          + Fenêtres de dézoom/rezoom élargies pour un mouvement moins sec
 
   v2.1  — Suivi de version
           + Bloc changelog intégré au fichier
@@ -188,6 +199,11 @@
     </div>
 
     <div class="field">
+      <label for="cruise-zoom">Zoom en vol — <span id="cruise-zoom-val">+0.6</span></label>
+      <input type="range" id="cruise-zoom" min="0" max="2.5" step="0.1" value="0.6">
+    </div>
+
+    <div class="field">
       <label for="duration">Durée — <span id="duration-val">7</span>s</label>
       <input type="range" id="duration" min="3" max="20" step="0.5" value="7">
     </div>
@@ -207,7 +223,7 @@
 <script>
 /* Version de l'outil — à incrémenter à chaque modification,
    et à reporter dans le bloc HISTORIQUE DES VERSIONS en tête de fichier. */
-const APP_VERSION = '2.1';
+const APP_VERSION = '2.2';
 document.getElementById('version-badge').textContent = APP_VERSION;
 
 const STYLES = {
@@ -219,7 +235,7 @@ const ICON_BASE = { '✈️': -45, '⛵': -20, '🚐': 180, '🚂': 180 };
 
 let dep=null, arr=null, stops=[], stopCounter=0;
 let styleKey='positron', projection='globe', iconChar='✈️';
-let cityZoom=9, duration=7000;
+let cityZoom=9, duration=7000, cruiseBoost=0.6;
 let map, vehicleMarker=null, labelMarkers=[];
 let animRunning=false;
 const statusEl=document.getElementById('status');
@@ -341,16 +357,23 @@ function ensureVehicle(){
 
 function routeBounds(){
   const w=waypoints(); if(w.length<2) return null;
-  const b=new maplibregl.LngLatBounds();
+  // On échantillonne le trajet puis on déroule les longitudes : sans ça, un trajet
+  // qui frôle l'antiméridien produit des bornes couvrant tout le globe -> dézoom absurde.
   const legs=buildLegs();
-  legs.forEach(l=>{ for(let i=0;i<=20;i++) b.extend(l.interp(i/20)); });
+  const pts=[];
+  legs.forEach(l=>{ for(let i=0;i<=20;i++) pts.push(l.interp(i/20)); });
+  const u=unwrap(pts);
+  const b=new maplibregl.LngLatBounds(u[0],u[0]);
+  u.forEach(p=>b.extend(p));
   return b;
 }
 
 function previewStatic(){
+  if(animRunning) return; // ne pas perturber une animation en cours
   const w=waypoints();
   clearMarkers();
   if(w.length<2){ setRoute(null); return; }
+  map.stop();
   const legs=buildLegs();
   setRoute(fullPath(legs,1));
   w.forEach(addLabel);
@@ -367,44 +390,50 @@ function runAnimation(onDone){
   const w=waypoints();
   if(w.length<2) return;
   animRunning=true;
+  // Indispensable : le fitBounds de l'aperçu peut encore tourner et se battre
+  // avec nos jumpTo image par image -> zooms erratiques.
+  map.stop();
   clearMarkers();
   const legs=buildLegs();
   const b=routeBounds();
-  const wideCam=map.cameraForBounds(b,{padding:90}) || {center:[0,0],zoom:2};
-  const wideZoom=Math.max(0.6, wideCam.zoom);
+  const wideCam=map.cameraForBounds(b,{padding:90});
+  // Zoom de croisière : l'auto-fit cadre tout le trajet, ce qui est trop large.
+  // On resserre de `cruiseBoost` niveaux (+0.6 ≈ 50% de zoom en plus).
+  const autoZoom = wideCam && isFinite(wideCam.zoom) ? wideCam.zoom : 2;
+  const wideZoom = Math.max(0.8, autoZoom + cruiseBoost);
 
   const veh=ensureVehicle();
   veh.getElement().textContent=iconChar;
   veh.setLngLat(legs[0].a).addTo(map);
 
-  // phases: hold-dep | zoom-out | cruise | zoom-in | hold-arr
-  const P={ hold1:.05, out:.13, in_:.87, hold2:.95 };
+  // phases : maintien départ | dézoom | croisière | rezoom | maintien arrivée
+  const P={ hold1:.06, out:.18, in_:.82, hold2:.94 };
   const shownStops=new Set();
-  const depLabel=addLabel(w[0]);
+  addLabel(w[0]);
 
   const start=performance.now();
   function frame(now){
     const t=Math.min(1,(now-start)/duration);
-    // route progress is driven by the "cruise" window so the vehicle waits during the zooms
+    // le véhicule n'avance que pendant la croisière, il attend pendant les zooms
     const cruiseT = t<P.out ? 0 : t>P.in_ ? 1 : (t-P.out)/(P.in_-P.out);
     const cur=posAt(legs,cruiseT);
     setRoute(fullPath(legs,cruiseT));
 
-    // vehicle position + heading
+    // position + cap du véhicule
     const eps=.004;
     const p1=posAt(legs,Math.max(0,cruiseT-eps)).coord;
     const p2=posAt(legs,Math.min(1,cruiseT+eps)).coord;
     veh.setLngLat(cur.coord);
     veh.setRotation(bearing(p1,p2) - (ICON_BASE[iconChar]||0) - 90);
 
-    // reveal labels as we reach each stop
+    // étiquettes révélées à mesure qu'on atteint chaque étape
     legs.forEach((l,i)=>{
       if(cruiseT >= l.start+l.frac-0.005 && !shownStops.has(i)){
         shownStops.add(i); addLabel(l.ref);
       }
     });
 
-    // camera: tight -> wide -> tight, centred on the vehicle throughout
+    // caméra : serré -> large -> serré, centrée sur le véhicule en croisière
     let zoom, center;
     if(t<P.hold1){ zoom=cityZoom; center=legs[0].a; }
     else if(t<P.out){
@@ -495,6 +524,10 @@ seg('icon-buttons',d=>{ iconChar=d.icon; if(vehicleMarker) vehicleMarker.getElem
 
 document.getElementById('zoom-city').oninput=e=>{
   cityZoom=+e.target.value; document.getElementById('zoom-city-val').textContent=e.target.value;
+};
+document.getElementById('cruise-zoom').oninput=e=>{
+  cruiseBoost=+e.target.value;
+  document.getElementById('cruise-zoom-val').textContent='+'+(+e.target.value).toFixed(1);
 };
 document.getElementById('duration').oninput=e=>{
   duration=+e.target.value*1000; document.getElementById('duration-val').textContent=e.target.value;
