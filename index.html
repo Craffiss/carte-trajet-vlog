@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Trajet — générateur de carte animée</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
+<style>
+  :root{
+    --ocean:#cfe3df;
+    --land:#efe6d3;
+    --land-stroke: rgba(30,26,18,0.18);
+    --dep: #33587a;
+    --arr: #a8763e;
+    --stop: #5c7a52;
+    --route: #201f1b;
+    --panel-bg: #161b22;
+    --panel-bg-2: #1d232c;
+    --cream: #f2ede0;
+    --cream-dim: #b9beb0;
+    --gold: #c9973a;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;height:100%;background:#0d1015;font-family:'IBM Plex Sans',sans-serif;}
+  #app{display:flex;min-height:100vh;flex-wrap:wrap;}
+
+  #panel{
+    width:380px; flex:0 0 380px;
+    background:var(--panel-bg);
+    color:var(--cream);
+    padding:28px 26px 24px;
+    position:relative;
+    display:flex; flex-direction:column; gap:16px;
+    max-height:100vh; overflow-y:auto;
+  }
+  #panel::after{
+    content:"";
+    position:absolute; top:0; bottom:0; right:0; width:1px;
+    background-image: repeating-linear-gradient(to bottom, rgba(242,237,224,0.35) 0 8px, transparent 8px 16px);
+  }
+  .eyebrow{
+    font-family:'IBM Plex Mono',monospace;
+    font-size:11px; letter-spacing:.14em; text-transform:uppercase;
+    color:var(--gold);
+  }
+  h1{
+    font-family:'Space Grotesk',sans-serif;
+    font-size:26px; margin:2px 0 0; font-weight:700; letter-spacing:-.01em;
+  }
+  .field{display:flex;flex-direction:column;gap:6px;position:relative;}
+  .field label{font-size:12px; color:var(--cream-dim); font-family:'IBM Plex Mono',monospace;}
+  .field-row{display:flex; gap:6px; align-items:flex-start;}
+  .field-row .field{flex:1;}
+  input[type="text"]{
+    width:100%;
+    background:var(--panel-bg-2); border:1px solid rgba(242,237,224,0.15);
+    color:var(--cream); padding:10px 12px; border-radius:6px; font-size:14px;
+    font-family:'IBM Plex Sans',sans-serif;
+  }
+  input[type="text"]:focus{outline:2px solid var(--gold); outline-offset:1px;}
+  .suggestions{
+    position:absolute; top:100%; left:0; right:0; z-index:20;
+    background:var(--panel-bg-2); border:1px solid rgba(242,237,224,0.15);
+    border-radius:6px; margin-top:4px; max-height:190px; overflow-y:auto;
+  }
+  .suggestions div{padding:9px 12px; font-size:13px; cursor:pointer; border-bottom:1px solid rgba(242,237,224,0.08);}
+  .suggestions div:hover, .suggestions div:focus{background:rgba(201,151,58,0.18);}
+
+  .remove-stop{
+    background:transparent; border:1px solid rgba(242,237,224,0.25); color:var(--cream-dim);
+    border-radius:6px; width:38px; height:38px; cursor:pointer; font-size:14px; flex:0 0 38px;
+    margin-top:22px;
+  }
+  .remove-stop:hover{color:var(--cream); border-color:var(--cream);}
+
+  .add-stop-btn{
+    background:transparent; border:1px dashed rgba(242,237,224,0.35); color:var(--cream-dim);
+    padding:9px; border-radius:6px; font-size:13px; cursor:pointer; font-family:'IBM Plex Sans',sans-serif;
+  }
+  .add-stop-btn:hover{color:var(--cream); border-color:var(--gold);}
+
+  .segmented{display:flex; gap:6px;}
+  .segmented button{
+    flex:1; padding:9px 6px; font-size:12.5px; font-family:'IBM Plex Sans',sans-serif;
+    background:var(--panel-bg-2); color:var(--cream-dim); border:1px solid rgba(242,237,224,0.15);
+    border-radius:6px; cursor:pointer;
+  }
+  .segmented button.active{background:var(--gold); color:#1a1305; border-color:var(--gold); font-weight:600;}
+
+  .icon-row{display:flex; gap:8px;}
+  .icon-row button{
+    flex:1; font-size:19px; padding:8px 0; background:var(--panel-bg-2);
+    border:1px solid rgba(242,237,224,0.15); border-radius:6px; cursor:pointer; color:var(--cream);
+  }
+  .icon-row button.active{background:var(--dep); border-color:var(--dep);}
+
+  input[type="range"]{width:100%; accent-color:var(--gold);}
+
+  .ticket-stub{
+    margin-top:auto; padding-top:16px;
+    border-top:1px dashed rgba(242,237,224,0.3);
+    font-family:'IBM Plex Mono',monospace; font-size:12px; color:var(--cream-dim);
+    display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap;
+  }
+  .ticket-stub b{color:var(--cream); font-size:13px; display:block;}
+
+  .btn{
+    padding:12px 14px; border-radius:7px; border:none; font-weight:600; font-size:14px;
+    cursor:pointer; font-family:'IBM Plex Sans',sans-serif;
+  }
+  .btn-primary{background:var(--gold); color:#1a1305;}
+  .btn-secondary{background:transparent; color:var(--cream); border:1px solid rgba(242,237,224,0.3);}
+  .btn:disabled{opacity:.45; cursor:not-allowed;}
+  .btn-row{display:flex; gap:10px;}
+
+  #status{font-size:12px; color:var(--cream-dim); min-height:16px; font-family:'IBM Plex Mono',monospace;}
+
+  #stage{
+    flex:1; min-width:320px;
+    display:flex; align-items:center; justify-content:center;
+    background: radial-gradient(circle at 30% 20%, #10151c 0%, #0d1015 70%);
+    padding:24px;
+  }
+  #canvas-wrap{width:100%; max-width:1100px; aspect-ratio:16/9; box-shadow:0 20px 60px rgba(0,0,0,0.55); border-radius:10px; overflow:hidden;}
+  canvas{width:100%; height:100%; display:block; background:var(--ocean);}
+
+  @media (max-width:820px){
+    #panel{width:100%; flex:1 1 100%; max-height:none;}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="panel">
+    <div>
+      <div class="eyebrow">Route Generator · vlog edition</div>
+      <h1>Ton trajet, en carte</h1>
+    </div>
+
+    <div class="field">
+      <label for="dep-input">Départ</label>
+      <input type="text" id="dep-input" placeholder="ex: Strasbourg" autocomplete="off">
+      <div class="suggestions" id="dep-suggestions" style="display:none;"></div>
+    </div>
+
+    <div id="stops-container"></div>
+    <button class="add-stop-btn" id="add-stop-btn">+ Ajouter une étape</button>
+
+    <div class="field">
+      <label for="arr-input">Arrivée</label>
+      <input type="text" id="arr-input" placeholder="ex: Zanzibar" autocomplete="off">
+      <div class="suggestions" id="arr-suggestions" style="display:none;"></div>
+    </div>
+
+    <div class="field">
+      <label>Cadrage de la carte</label>
+      <div class="segmented" id="zoom-buttons">
+        <button data-zoom="monde" class="active">Monde</button>
+        <button data-zoom="region">Région</button>
+        <button data-zoom="pays">Pays</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>Icône du trajet</label>
+      <div class="icon-row" id="icon-buttons">
+        <button data-icon="✈️" class="active">✈️</button>
+        <button data-icon="⛵">⛵</button>
+        <button data-icon="🚐">🚐</button>
+        <button data-icon="🥾">🥾</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="duration">Durée de l'animation — <span id="duration-val">5</span>s</label>
+      <input type="range" id="duration" min="2" max="10" step="0.5" value="5">
+    </div>
+
+    <div class="btn-row">
+      <button class="btn btn-secondary" id="replay-btn" disabled>▶ Rejouer</button>
+      <button class="btn btn-primary" id="export-btn" disabled style="flex:1;">⬇ Exporter la vidéo</button>
+    </div>
+    <div id="status"></div>
+
+    <div class="ticket-stub" id="ticket-stub" style="display:none;">
+      <div><span>DEP</span><b id="stub-dep">—</b></div>
+      <div><span>ARR</span><b id="stub-arr">—</b></div>
+      <div><span>DIST</span><b id="stub-dist">—</b></div>
+    </div>
+  </div>
+
+  <div id="stage">
+    <div id="canvas-wrap">
+      <canvas id="map-canvas" width="1920" height="1080"></canvas>
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('map-canvas');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+
+let countries = [];
+let dep = null, arr = null; // {name, lon, lat}
+let stops = []; // [{id, name, lon, lat}]
+let stopCounter = 0;
+let zoomLevel = 'monde';
+let iconChar = '✈️';
+let duration = 5000;
+let projection, pathGenerator;
+let depScreenPos = null, arrScreenPos = null;
+let animHandle = null;
+
+const COLORS = {
+  ocean: '#cfe3df', land: '#efe6d3', landStroke: 'rgba(30,26,18,0.18)',
+  dep: '#33587a', arr: '#a8763e', stop: '#5c7a52', route: '#201f1b'
+};
+
+// base facing angle (degrees) of each glyph's default orientation, and whether to rotate it
+const ICON_META = {
+  '✈️': { base: -45, rotate: true },
+  '⛵': { base: -20, rotate: true },
+  '🚐': { base: 180, rotate: true },
+  '🥾': { base: 0,   rotate: false }
+};
+
+function setStatus(msg){ statusEl.textContent = msg || ''; }
+
+async function loadWorld(){
+  setStatus('Chargement du fond de carte…');
+  const res = await fetch('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json');
+  const topo = await res.json();
+  countries = topojson.feature(topo, topo.objects.countries).features;
+  setStatus('');
+  buildProjection();
+  draw(1);
+}
+
+function allWaypoints(){
+  const ready = stops.filter(s => s.lon != null && s.lat != null);
+  const wp = [];
+  if(dep) wp.push(dep);
+  wp.push(...ready);
+  if(arr) wp.push(arr);
+  return wp;
+}
+
+function buildProjection(){
+  const W = canvas.width, H = canvas.height;
+  const wp = allWaypoints();
+  if(zoomLevel === 'monde' || wp.length < 2){
+    projection = d3.geoNaturalEarth1();
+    projection.fitExtent([[30,30],[W-30,H-30]], {type:'Sphere'});
+  } else {
+    projection = d3.geoMercator();
+    const lons = wp.map(p=>p.lon), lats = wp.map(p=>p.lat);
+    const minLon = Math.min(...lons), maxLon = Math.max(...lons);
+    const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+    const spanLon = Math.max(maxLon - minLon, 0.5);
+    const spanLat = Math.max(maxLat - minLat, 0.5);
+    const padFactor = zoomLevel === 'region' ? 1.1 : 0.4;
+    const minSpanLon = zoomLevel === 'region' ? 28 : 7;
+    const minSpanLat = zoomLevel === 'region' ? 18 : 5;
+    const padLon = Math.max(spanLon * padFactor, minSpanLon);
+    const padLat = Math.max(spanLat * padFactor, minSpanLat);
+    const bbox = {
+      type:'Polygon',
+      coordinates:[[
+        [minLon-padLon, Math.max(minLat-padLat,-85)],
+        [maxLon+padLon, Math.max(minLat-padLat,-85)],
+        [maxLon+padLon, Math.min(maxLat+padLat,85)],
+        [minLon-padLon, Math.min(maxLat+padLat,85)],
+        [minLon-padLon, Math.max(minLat-padLat,-85)]
+      ]]
+    };
+    projection.fitExtent([[30,30],[W-30,H-30]], bbox);
+  }
+  pathGenerator = d3.geoPath(projection, ctx);
+  depScreenPos = dep ? projection([dep.lon, dep.lat]) : null;
+  arrScreenPos = arr ? projection([arr.lon, arr.lat]) : null;
+}
+
+function findCountry(pt){
+  if(!pt || !countries.length) return null;
+  return countries.find(f => d3.geoContains(f, [pt.lon, pt.lat]));
+}
+
+/* ---- Multi-segment route helpers ---- */
+function buildSegments(){
+  const wp = allWaypoints();
+  const segs = [];
+  let total = 0;
+  for(let i=0;i<wp.length-1;i++){
+    const a = wp[i], b = wp[i+1];
+    const dist = d3.geoDistance([a.lon,a.lat],[b.lon,b.lat]) || 0.0001;
+    segs.push({ a, b, interp: d3.geoInterpolate([a.lon,a.lat],[b.lon,b.lat]), dist });
+    total += dist;
+  }
+  let cum = 0;
+  segs.forEach(s=>{ s.startFrac = cum/total; s.frac = s.dist/total; cum += s.dist; });
+  return { segs, total };
+}
+
+function coordAtT(segs, T){
+  if(!segs.length) return null;
+  let seg = segs[segs.length-1], local = 1;
+  for(const s of segs){
+    if(T <= s.startFrac + s.frac || s === segs[segs.length-1]){
+      seg = s;
+      local = s.frac > 0 ? Math.min(1, Math.max(0, (T - s.startFrac) / s.frac)) : 1;
+      break;
+    }
+  }
+  return { coord: seg.interp(local), seg, local };
+}
+
+function drawMarker(pt, color, label){
+  const pos = projection([pt.lon, pt.lat]);
+  if(!pos) return;
+  ctx.beginPath();
+  ctx.arc(pos[0], pos[1], 9, 0, 2*Math.PI);
+  ctx.fillStyle = '#f2ede0';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(pos[0], pos[1], 5.5, 0, 2*Math.PI);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.font = '600 22px "IBM Plex Mono", monospace';
+  ctx.fillStyle = '#201f1b';
+  ctx.textAlign = 'center';
+  ctx.fillText(label, pos[0], pos[1]-20);
+}
+
+// zoom "takeoff / landing" pulse: zooms toward departure at start, toward arrival at end
+function getZoomTransform(t){
+  const AMOUNT = 0.06; // "quelques pourcentages"
+  const WINDOW = 0.12;
+  const easeOut = x => 1 - Math.pow(1-x, 3);
+  if(t < WINDOW && depScreenPos){
+    const p = 1 - easeOut(t/WINDOW);
+    return { scale: 1 + AMOUNT*p, focus: depScreenPos };
+  }
+  if(t > 1-WINDOW && arrScreenPos){
+    const p = easeOut((t-(1-WINDOW))/WINDOW);
+    return { scale: 1 + AMOUNT*p, focus: arrScreenPos };
+  }
+  return { scale: 1, focus: null };
+}
+
+function draw(t){
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle = COLORS.ocean;
+  ctx.fillRect(0,0,W,H);
+
+  const { scale, focus } = getZoomTransform(t);
+  ctx.save();
+  if(focus && scale !== 1){
+    ctx.translate(focus[0], focus[1]);
+    ctx.scale(scale, scale);
+    ctx.translate(-focus[0], -focus[1]);
+  }
+
+  const depCountry = findCountry(dep);
+  const arrCountry = findCountry(arr);
+
+  countries.forEach(f=>{
+    ctx.beginPath();
+    pathGenerator(f);
+    if(f === depCountry) ctx.fillStyle = COLORS.dep;
+    else if(f === arrCountry) ctx.fillStyle = COLORS.arr;
+    else ctx.fillStyle = COLORS.land;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = COLORS.landStroke;
+    ctx.stroke();
+  });
+
+  const wp = allWaypoints();
+  if(wp.length >= 2){
+    const { segs } = buildSegments();
+    const N = 40; // points per segment for the line
+
+    // draw the route: full segments before current one, partial for current
+    const current = coordAtT(segs, t);
+    segs.forEach(s=>{
+      const isCurrent = s === current.seg;
+      const localMax = isCurrent ? current.local : (s.startFrac + s.frac <= t + 1e-9 ? 1 : 0);
+      if(localMax <= 0) return;
+      const coords = [];
+      const steps = Math.max(1, Math.floor(N*localMax));
+      for(let i=0;i<=steps;i++) coords.push(s.interp(i/N));
+      if(coords.length > 1){
+        ctx.beginPath();
+        pathGenerator({type:'LineString', coordinates: coords});
+        ctx.setLineDash([10,7]);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = COLORS.route;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    });
+
+    // markers: dep always, intermediate stops once reached, arrival near the end
+    drawMarker(dep, COLORS.dep, dep.name.split(',')[0]);
+    stops.filter(s=>s.lon!=null).forEach(s=>{
+      const wpIndex = wp.indexOf(s);
+      const reachedFrac = segs[wpIndex-1] ? segs[wpIndex-1].startFrac + segs[wpIndex-1].frac : 0;
+      if(t >= reachedFrac - 0.01) drawMarker(s, COLORS.stop, s.name.split(',')[0]);
+    });
+    if(t > 0.05) drawMarker(arr, COLORS.arr, arr.name.split(',')[0]);
+
+    // icon, oriented along the direction of travel
+    if(t < 1 && current){
+      const eps = 0.006;
+      const t1 = Math.max(0, t-eps), t2 = Math.min(1, t+eps);
+      const p1 = projection(coordAtT(segs, t1).coord);
+      const p2 = projection(coordAtT(segs, t2).coord);
+      const pos = projection(current.coord);
+      if(pos){
+        const meta = ICON_META[iconChar] || { base:0, rotate:false };
+        let angleRad = 0;
+        if(meta.rotate && p1 && p2 && (p1[0]!==p2[0] || p1[1]!==p2[1])){
+          const screenAngle = Math.atan2(p2[1]-p1[1], p2[0]-p1[0]);
+          angleRad = screenAngle - (meta.base * Math.PI/180);
+        }
+        ctx.save();
+        ctx.translate(pos[0], pos[1]);
+        if(meta.rotate) ctx.rotate(angleRad);
+        ctx.font = '34px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(iconChar, 0, 0);
+        ctx.restore();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+function animate(){
+  cancelAnimation();
+  const start = performance.now();
+  function frame(now){
+    const t = Math.min(1, (now - start) / duration);
+    draw(t);
+    if(t < 1) animHandle = requestAnimationFrame(frame);
+    else animHandle = null;
+  }
+  animHandle = requestAnimationFrame(frame);
+}
+function cancelAnimation(){
+  if(animHandle) cancelAnimationFrame(animHandle);
+  animHandle = null;
+}
+
+function updateTicketStub(){
+  const stub = document.getElementById('ticket-stub');
+  const wp = allWaypoints();
+  if(dep && arr && wp.length >= 2){
+    stub.style.display = 'flex';
+    document.getElementById('stub-dep').textContent = dep.name.split(',')[0].slice(0,10).toUpperCase();
+    document.getElementById('stub-arr').textContent = arr.name.split(',')[0].slice(0,10).toUpperCase();
+    const { total } = buildSegments();
+    document.getElementById('stub-dist').textContent = Math.round(total*6371).toLocaleString('fr-FR') + ' km';
+  } else {
+    stub.style.display = 'none';
+  }
+}
+
+function refreshButtons(){
+  const ready = !!(dep && arr);
+  document.getElementById('replay-btn').disabled = !ready;
+  document.getElementById('export-btn').disabled = !ready;
+}
+
+function refreshAll(){
+  buildProjection(); draw(1); updateTicketStub(); refreshButtons();
+}
+
+/* ---- Geocoding (Nominatim) ---- */
+function debounce(fn, delay){
+  let tid;
+  return (...args)=>{ clearTimeout(tid); tid = setTimeout(()=>fn(...args), delay); };
+}
+
+function setupGeocodeField(input, sugg, onPick){
+  const search = debounce(async (q)=>{
+    if(q.length < 3){ sugg.style.display='none'; return; }
+    try{
+      const url = 'https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=fr&q=' + encodeURIComponent(q);
+      const res = await fetch(url);
+      const data = await res.json();
+      sugg.innerHTML = '';
+      if(!data.length){ sugg.style.display='none'; return; }
+      data.forEach(place=>{
+        const div = document.createElement('div');
+        div.textContent = place.display_name;
+        div.tabIndex = 0;
+        div.onclick = ()=>{
+          onPick({ name: place.display_name, lon: parseFloat(place.lon), lat: parseFloat(place.lat) });
+          input.value = place.display_name.split(',')[0];
+          sugg.style.display = 'none';
+        };
+        sugg.appendChild(div);
+      });
+      sugg.style.display = 'block';
+    }catch(e){
+      setStatus('Recherche indisponible (connexion ?)');
+    }
+  }, 450);
+
+  input.addEventListener('input', ()=> search(input.value.trim()));
+  document.addEventListener('click', (e)=>{
+    if(!sugg.contains(e.target) && e.target !== input) sugg.style.display = 'none';
+  });
+}
+
+setupGeocodeField(
+  document.getElementById('dep-input'),
+  document.getElementById('dep-suggestions'),
+  (pt)=>{ dep = pt; refreshAll(); }
+);
+setupGeocodeField(
+  document.getElementById('arr-input'),
+  document.getElementById('arr-suggestions'),
+  (pt)=>{ arr = pt; refreshAll(); }
+);
+
+/* ---- Dynamic stops ---- */
+function renderStops(){
+  const container = document.getElementById('stops-container');
+  container.innerHTML = '';
+  stops.forEach((stop, idx)=>{
+    const row = document.createElement('div');
+    row.className = 'field-row';
+
+    const field = document.createElement('div');
+    field.className = 'field';
+    const label = document.createElement('label');
+    label.textContent = 'Étape ' + (idx+1);
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'ex: Nairobi';
+    input.autocomplete = 'off';
+    if(stop.name) input.value = stop.name.split(',')[0];
+    const sugg = document.createElement('div');
+    sugg.className = 'suggestions';
+    sugg.style.display = 'none';
+    field.appendChild(label); field.appendChild(input); field.appendChild(sugg);
+
+    const removeBtn = document.createElement('button');
+    removeBtn.className = 'remove-stop';
+    removeBtn.textContent = '✕';
+    removeBtn.onclick = ()=>{
+      stops = stops.filter(s=>s.id !== stop.id);
+      renderStops();
+      refreshAll();
+    };
+
+    row.appendChild(field);
+    row.appendChild(removeBtn);
+    container.appendChild(row);
+
+    setupGeocodeField(input, sugg, (pt)=>{
+      stop.name = pt.name; stop.lon = pt.lon; stop.lat = pt.lat;
+      refreshAll();
+    });
+  });
+}
+
+document.getElementById('add-stop-btn').addEventListener('click', ()=>{
+  stops.push({ id: ++stopCounter, name:null, lon:null, lat:null });
+  renderStops();
+});
+
+document.getElementById('zoom-buttons').addEventListener('click', (e)=>{
+  const btn = e.target.closest('button'); if(!btn) return;
+  document.querySelectorAll('#zoom-buttons button').forEach(b=>b.classList.remove('active'));
+  btn.classList.add('active');
+  zoomLevel = btn.dataset.zoom;
+  buildProjection(); draw(1);
+});
+
+document.getElementById('icon-buttons').addEventListener('click', (e)=>{
+  const btn = e.target.closest('button'); if(!btn) return;
+  document.querySelectorAll('#icon-buttons button').forEach(b=>b.classList.remove('active'));
+  btn.classList.add('active');
+  iconChar = btn.dataset.icon;
+  draw(1);
+});
+
+document.getElementById('duration').addEventListener('input', (e)=>{
+  duration = parseFloat(e.target.value) * 1000;
+  document.getElementById('duration-val').textContent = e.target.value;
+});
+
+document.getElementById('replay-btn').addEventListener('click', ()=> animate());
+
+document.getElementById('export-btn').addEventListener('click', async ()=>{
+  if(!dep || !arr) return;
+  const exportBtn = document.getElementById('export-btn');
+  exportBtn.disabled = true;
+  setStatus('Enregistrement en cours…');
+
+  buildProjection();
+  draw(0);
+
+  const stream = canvas.captureStream(30);
+  let mime = 'video/webm;codecs=vp9';
+  if(MediaRecorder.isTypeSupported('video/mp4')) mime = 'video/mp4';
+  else if(!MediaRecorder.isTypeSupported(mime)) mime = 'video/webm';
+
+  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+  const chunks = [];
+  recorder.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
+  recorder.onstop = ()=>{
+    const blob = new Blob(chunks, { type: mime });
+    const url = URL.createObjectURL(blob);
+    const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `trajet-${(dep.name.split(',')[0]).toLowerCase()}-${(arr.name.split(',')[0]).toLowerCase()}.${ext}`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setStatus(ext === 'webm'
+      ? 'Export terminé (.webm) — convertis en .mp4 avec ffmpeg si besoin.'
+      : 'Export terminé (.mp4) ✓');
+    exportBtn.disabled = false;
+  };
+
+  recorder.start();
+  const start = performance.now();
+  function frame(now){
+    const t = Math.min(1, (now - start) / duration);
+    draw(t);
+    if(t < 1) requestAnimationFrame(frame);
+    else setTimeout(()=> recorder.stop(), 400);
+  }
+  requestAnimationFrame(frame);
+});
+
+loadWorld();
+</script>
+</body>
+</html>
