@@ -16,7 +16,7 @@ let map,image,film=null,t=0,joue=false,occupe=false,prechauffe=false,jeton=0;
 const vue=$('vue'),ctx=vue.getContext('2d');
 const reglages=()=>({...E,theme:THEMES[E.theme],coul:E.coul||THEMES[E.theme].trace});
 const dire=(m,err)=>{$('etat').textContent=m||'';$('etat').classList.toggle('erreur',!!err);};
-const souffler=()=>new Promise(r=>{const c=new MessageChannel();c.port1.onmessage=r;c.port2.postMessage(0);});
+const souffler=()=>new Promise(r=>setTimeout(r,0));
 
 function cadrer(){
   const[w,hh]=FORMATS[E.format],z=$('scene').getBoundingClientRect(),haut=innerWidth<=860?innerHeight*.46:z.height;
@@ -128,7 +128,7 @@ async function sortir(){
   try{
     const larg=Math.round(w*k),haut=Math.round(hh*k);map.setPixelRatio(k+1e-6);map.resize();b.textContent='Annuler';
     const r=await exporter({larg,haut,fps:E.fps,duree:film.duree,stop:()=>arret,
-      rendre:async(x,c)=>{t=x;const o=reglages(),f=film.a(t);image.camera(f,o);await attendreTuiles();image.dessiner(c,film,f,o,k,map.getCanvas());if(Math.round(x*E.fps)%8===0){ctx.drawImage(c.canvas,0,0,vue.width,vue.height);majCurseur();}},
+      rendre:async(x,c)=>{await souffler();t=x;const o=reglages(),f=film.a(t);image.camera(f,o);await attendreTuiles();image.dessiner(c,film,f,o,k,map.getCanvas());if(Math.round(x*E.fps)%8===0){ctx.drawImage(c.canvas,0,0,vue.width,vue.height);majCurseur();}},
       progres:(p,s)=>{b.style.setProperty('--p',p*100+'%');dire(`Création de la vidéo ${larg} × ${haut}, ${Math.round(p*100)} %${p>.04?`, encore ${s>90?Math.round(s/60)+' min':Math.ceil(s)+' s'}`:''}`);}});
     if(!r)dire('Export annulé.');else{const n=s=>s.normalize('NFD').replace(/[^\w ]/g,'').trim().replace(/ +/g,'-').toLowerCase(),a=h('a',{href:URL.createObjectURL(r.blob),download:`trajet-${n(film.etapes[0].nom)}-${n(film.etapes.at(-1).nom)}-${E.def===2160?'4k':E.def+'p'}.${r.ext}`});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),6e4);dire(`Vidéo prête, ${(r.blob.size/1e6).toFixed(0)||1} Mo. Elle est dans tes téléchargements.`);}
   }catch(e){console.error(e);dire(e.message,1);}

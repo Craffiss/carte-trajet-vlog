@@ -1,5 +1,8 @@
 # Versions
 
+## 3.1
+- Le bouton Annuler fonctionne à tout moment pendant un export
+
 ## 3.0
 Réécriture complète, aucune ligne reprise de la v2.
 - Carte cartoon dessinée par l'outil et embarquée : plus rien à télécharger pendant l'animation
