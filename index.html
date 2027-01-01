@@ -3,12 +3,23 @@
 ===============================================================================
   CARTE TRAJET VLOG — générateur d'animation de trajet pour motion design
 ===============================================================================
-  Version courante : 2.2
-  Fichier          : carte-trajet-vlog-v2.2.html
+  Version courante : 2.3
+  Fichier          : carte-trajet-vlog-v2.3.html
 
 -------------------------------------------------------------------------------
   HISTORIQUE DES VERSIONS
 -------------------------------------------------------------------------------
+
+  v2.3  — Descente anticipée + transport par segment
+          ! Le rezoom démarrait une fois le véhicule arrivé (donc "après
+            l'atterrissage"). La caméra et le véhicule sont désormais découplés :
+            le véhicule roule/vole en continu, et la descente s'amorce pendant
+            son approche finale, pas après.
+          + Slider "Début de la descente" pour régler ce déclenchement
+          + Un mode de transport par segment (ex : Nice->Paris en voiture,
+            puis Paris->JFK en avion) ; l'icône bascule en cours d'animation
+          + Le mode est porté par le point d'arrivée de chaque segment, donc il
+            survit à l'ajout ou au retrait d'une étape
 
   v2.2  — Correction des zoom/dézoom + altitude de croisière
           ! map.stop() avant l'animation : le fitBounds de l'aperçu continuait
@@ -184,18 +195,18 @@
     </div>
 
     <div class="field">
-      <label>Véhicule</label>
-      <div class="icon-row" id="icon-buttons">
-        <button data-icon="✈️" class="active">✈️</button>
-        <button data-icon="⛵">⛵</button>
-        <button data-icon="🚐">🚐</button>
-        <button data-icon="🚂">🚂</button>
-      </div>
+      <label>Transport par segment</label>
+      <div id="transport-container"></div>
     </div>
 
     <div class="field">
       <label for="zoom-city">Zoom départ/arrivée — <span id="zoom-city-val">9</span></label>
       <input type="range" id="zoom-city" min="4" max="13" step="0.5" value="9">
+    </div>
+
+    <div class="field">
+      <label for="descent-start">Début de la descente — <span id="descent-start-val">70</span>%</label>
+      <input type="range" id="descent-start" min="40" max="90" step="5" value="70">
     </div>
 
     <div class="field">
@@ -223,7 +234,7 @@
 <script>
 /* Version de l'outil — à incrémenter à chaque modification,
    et à reporter dans le bloc HISTORIQUE DES VERSIONS en tête de fichier. */
-const APP_VERSION = '2.2';
+const APP_VERSION = '2.3';
 document.getElementById('version-badge').textContent = APP_VERSION;
 
 const STYLES = {
@@ -231,11 +242,13 @@ const STYLES = {
   voyager:  'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json',
   dark:     'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json'
 };
-const ICON_BASE = { '✈️': -45, '⛵': -20, '🚐': 180, '🚂': 180 };
+const ICON_BASE = { '✈️': -45, '⛵': -20, '🚐': 180, '🚗': 180, '🚂': 180, '🥾': 0 };
+const MODES = ['✈️','🚗','🚂','⛵','🥾'];
+const DEFAULT_MODE = '✈️';
 
 let dep=null, arr=null, stops=[], stopCounter=0;
-let styleKey='positron', projection='globe', iconChar='✈️';
-let cityZoom=9, duration=7000, cruiseBoost=0.6;
+let styleKey='positron', projection='globe';
+let cityZoom=9, duration=7000, cruiseBoost=0.6, descentStart=0.70;
 let map, vehicleMarker=null, labelMarkers=[];
 let animRunning=false;
 const statusEl=document.getElementById('status');
@@ -288,7 +301,9 @@ function buildLegs(){
   for(let i=0;i<w.length-1;i++){
     const a=[w[i].lon,w[i].lat], b=[w[i+1].lon,w[i+1].lat];
     const d=Math.max(gcDist(a,b),1e-6);
-    legs.push({a,b,interp:gcInterp(a,b),d,ref:w[i+1]});
+    // le mode est porté par le point d'ARRIVÉE du segment : il reste donc
+    // attaché au bon tronçon même si on insère ou retire une étape avant lui
+    legs.push({a,b,interp:gcInterp(a,b),d,ref:w[i+1],mode:w[i+1].mode||DEFAULT_MODE});
     total+=d;
   }
   let c=0;
@@ -350,9 +365,47 @@ function addLabel(pt){
 function ensureVehicle(){
   if(vehicleMarker) return vehicleMarker;
   const el=document.createElement('div');
-  el.className='vehicle-icon'; el.textContent=iconChar;
+  el.className='vehicle-icon'; el.textContent=DEFAULT_MODE;
   vehicleMarker=new maplibregl.Marker({element:el,rotationAlignment:'map'});
   return vehicleMarker;
+}
+
+/* Un sélecteur de transport par segment. Chaque ligne = un tronçon du trajet. */
+function renderTransport(){
+  const c=document.getElementById('transport-container');
+  const w=waypoints();
+  c.innerHTML='';
+  if(w.length<2){
+    c.innerHTML='<div style="font-size:12px;color:#7d8477;padding:4px 0;">Renseigne un départ et une arrivée.</div>';
+    return;
+  }
+  for(let i=0;i<w.length-1;i++){
+    const target=w[i+1];                       // porteur du mode de ce segment
+    if(!target.mode) target.mode=DEFAULT_MODE;
+
+    const row=document.createElement('div');
+    row.style.cssText='margin-bottom:9px;';
+
+    const cap=document.createElement('div');
+    cap.style.cssText='font-size:11px;color:#7d8477;margin-bottom:4px;font-family:"IBM Plex Mono",monospace;';
+    cap.textContent=w[i].name.split(',')[0]+' → '+target.name.split(',')[0];
+
+    const row2=document.createElement('div');
+    row2.className='icon-row';
+    MODES.forEach(mode=>{
+      const b=document.createElement('button');
+      b.textContent=mode;
+      if(target.mode===mode) b.classList.add('active');
+      b.onclick=()=>{
+        target.mode=mode;
+        [...row2.children].forEach(x=>x.classList.remove('active'));
+        b.classList.add('active');
+      };
+      row2.appendChild(b);
+    });
+    row.append(cap,row2);
+    c.appendChild(row);
+  }
 }
 
 function routeBounds(){
@@ -372,6 +425,7 @@ function previewStatic(){
   if(animRunning) return; // ne pas perturber une animation en cours
   const w=waypoints();
   clearMarkers();
+  renderTransport();
   if(w.length<2){ setRoute(null); return; }
   map.stop();
   const legs=buildLegs();
@@ -403,28 +457,40 @@ function runAnimation(onDone){
   const wideZoom = Math.max(0.8, autoZoom + cruiseBoost);
 
   const veh=ensureVehicle();
-  veh.getElement().textContent=iconChar;
   veh.setLngLat(legs[0].a).addTo(map);
+  let shownMode=null;
 
-  // phases : maintien départ | dézoom | croisière | rezoom | maintien arrivée
-  const P={ hold1:.06, out:.18, in_:.82, hold2:.94 };
+  // Découplage véhicule / caméra.
+  //  - le véhicule avance en continu de MOVE_IN à MOVE_OUT (il ne fait plus le pied
+  //    de grue pendant les zooms)
+  //  - la caméra dézoome au décollage, croise, puis AMORCE LA DESCENTE pendant que
+  //    le véhicule est encore en approche : le rezoom se termine à l'arrivée,
+  //    il ne démarre plus après elle.
+  const MOVE_IN=.05, MOVE_OUT=.97;      // fenêtre de déplacement du véhicule
+  const OUT_IN=.05,  OUT_END=.20;       // dézoom initial
+  const DESC_IN=descentStart, DESC_END=.97; // descente (réglable au slider)
   const shownStops=new Set();
   addLabel(w[0]);
 
   const start=performance.now();
   function frame(now){
     const t=Math.min(1,(now-start)/duration);
-    // le véhicule n'avance que pendant la croisière, il attend pendant les zooms
-    const cruiseT = t<P.out ? 0 : t>P.in_ ? 1 : (t-P.out)/(P.in_-P.out);
+    const cruiseT = t<=MOVE_IN ? 0 : t>=MOVE_OUT ? 1 : (t-MOVE_IN)/(MOVE_OUT-MOVE_IN);
     const cur=posAt(legs,cruiseT);
     setRoute(fullPath(legs,cruiseT));
+
+    // l'icône bascule quand on change de segment (voiture -> avion, etc.)
+    if(cur.leg.mode!==shownMode){
+      shownMode=cur.leg.mode;
+      veh.getElement().textContent=shownMode;
+    }
 
     // position + cap du véhicule
     const eps=.004;
     const p1=posAt(legs,Math.max(0,cruiseT-eps)).coord;
     const p2=posAt(legs,Math.min(1,cruiseT+eps)).coord;
     veh.setLngLat(cur.coord);
-    veh.setRotation(bearing(p1,p2) - (ICON_BASE[iconChar]||0) - 90);
+    veh.setRotation(bearing(p1,p2) - (ICON_BASE[shownMode]||0) - 90);
 
     // étiquettes révélées à mesure qu'on atteint chaque étape
     legs.forEach((l,i)=>{
@@ -433,22 +499,15 @@ function runAnimation(onDone){
       }
     });
 
-    // caméra : serré -> large -> serré, centrée sur le véhicule en croisière
-    let zoom, center;
-    if(t<P.hold1){ zoom=cityZoom; center=legs[0].a; }
-    else if(t<P.out){
-      const k=easeInOut((t-P.hold1)/(P.out-P.hold1));
-      zoom=cityZoom+(wideZoom-cityZoom)*k; center=legs[0].a;
-    } else if(t<P.in_){
-      zoom=wideZoom; center=cur.coord;
-    } else if(t<P.hold2){
-      const k=easeInOut((t-P.in_)/(P.hold2-P.in_));
-      zoom=wideZoom+(cityZoom-wideZoom)*k;
-      const last=legs[legs.length-1].b;
-      center=[cur.coord[0]+(last[0]-cur.coord[0])*k, cur.coord[1]+(last[1]-cur.coord[1])*k];
-    } else { zoom=cityZoom; center=legs[legs.length-1].b; }
+    // caméra : toujours centrée sur le véhicule, seul le zoom évolue
+    let zoom;
+    if(t<OUT_IN)        zoom=cityZoom;
+    else if(t<OUT_END)  zoom=cityZoom+(wideZoom-cityZoom)*easeInOut((t-OUT_IN)/(OUT_END-OUT_IN));
+    else if(t<DESC_IN)  zoom=wideZoom;
+    else if(t<DESC_END) zoom=wideZoom+(cityZoom-wideZoom)*easeInOut((t-DESC_IN)/(DESC_END-DESC_IN));
+    else                zoom=cityZoom;
 
-    map.jumpTo({center,zoom});
+    map.jumpTo({center:cur.coord, zoom});
 
     if(t<1) requestAnimationFrame(frame);
     else { animRunning=false; onDone && onDone(); }
@@ -520,8 +579,10 @@ seg('ratio-buttons',d=>{
   document.getElementById('map-frame').classList.toggle('vertical',d.ratio==='9:16');
   setTimeout(()=>map.resize(),100);
 });
-seg('icon-buttons',d=>{ iconChar=d.icon; if(vehicleMarker) vehicleMarker.getElement().textContent=iconChar; });
-
+document.getElementById('descent-start').oninput=e=>{
+  descentStart=+e.target.value/100;
+  document.getElementById('descent-start-val').textContent=e.target.value;
+};
 document.getElementById('zoom-city').oninput=e=>{
   cityZoom=+e.target.value; document.getElementById('zoom-city-val').textContent=e.target.value;
 };
@@ -560,6 +621,7 @@ document.getElementById('export-btn').onclick=()=>{
   runAnimation(()=>setTimeout(()=>rec.stop(),500));
 };
 
+renderTransport();
 initMap();
 </script>
 </body>
