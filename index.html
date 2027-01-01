@@ -1,4 +1,55 @@
 <!DOCTYPE html>
+<!--
+===============================================================================
+  CARTE TRAJET VLOG — générateur d'animation de trajet pour motion design
+===============================================================================
+  Version courante : 2.1
+  Fichier          : carte-trajet-vlog-v2.1.html
+
+-------------------------------------------------------------------------------
+  HISTORIQUE DES VERSIONS
+-------------------------------------------------------------------------------
+
+  v2.1  — Suivi de version
+          + Bloc changelog intégré au fichier
+          + Badge de version affiché dans le panneau
+          + Numéro de version repris dans le nom du fichier exporté
+
+  v2.0  — REFONTE COMPLÈTE : changement de moteur
+          ! Abandon du rendu maison (d3 + canvas 2D) au profit de MapLibre GL
+            Raison : le zoom simulé par transformation de canvas ne pouvait pas
+            reproduire un vrai mouvement de caméra cartographique.
+          + Vraies tuiles vectorielles (CARTO : Positron / Voyager / Dark Matter)
+          + Projection globe 3D (bascule carte plate possible)
+          + Caméra native : serré au départ -> dézoom -> suivi -> rezoom serré
+          + Formats 16:9 et 9:16
+          + Slider de zoom départ/arrivée
+          + Étiquettes des étapes révélées au fur et à mesure du trajet
+
+  v1.4  — Correction : la pointe du tracé se termine exactement sous le véhicule
+          (avant : arrêt au dernier point échantillonné, d'où un décalage visible)
+
+  v1.3  — Correction : le zoom décollage/atterrissage recentre réellement la vue
+          sur le point ciblé (avant : zoom autour d'un point excentré = cadrage cassé)
+
+  v1.2  — Zoom départ/arrivée porté à l'échelle régionale, transition très rapide
+
+  v1.1  + Mode caméra : Plan large / Caméra embarquée / Cut serré / Zoom continu
+          + Tailles (marqueurs, tracé, icône) constantes à l'écran quel que soit le zoom
+
+  v1.0  — Version initiale
+          + Carte du monde flat (fond TopoJSON, aplats de couleur)
+          + Géocodage des villes via Nominatim
+          + Étapes intermédiaires illimitées
+          + Icône orientée dans le sens du trajet
+          + Cadrage Monde / Région / Pays
+          + Export vidéo via MediaRecorder
+
+-------------------------------------------------------------------------------
+  DÉPENDANCES (chargées depuis CDN, connexion requise)
+    MapLibre GL 5.0 · fonds CARTO · géocodage Nominatim (OpenStreetMap)
+-------------------------------------------------------------------------------
+-->
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
@@ -77,7 +128,7 @@
 <div id="app">
   <div id="panel">
     <div>
-      <div class="eyebrow">Route Generator · v2 · globe</div>
+      <div class="eyebrow">Route Generator · v<span id="version-badge"></span> · globe</div>
       <h1>Ton trajet, en carte</h1>
     </div>
 
@@ -154,6 +205,11 @@
 </div>
 
 <script>
+/* Version de l'outil — à incrémenter à chaque modification,
+   et à reporter dans le bloc HISTORIQUE DES VERSIONS en tête de fichier. */
+const APP_VERSION = '2.1';
+document.getElementById('version-badge').textContent = APP_VERSION;
+
 const STYLES = {
   positron: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
   voyager:  'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json',
@@ -462,7 +518,7 @@ document.getElementById('export-btn').onclick=()=>{
     const ext=mime.includes('mp4')?'mp4':'webm';
     const a=document.createElement('a');
     a.href=URL.createObjectURL(blob);
-    a.download=`trajet-${(dep.name.split(',')[0]).toLowerCase()}-${(arr.name.split(',')[0]).toLowerCase()}.${ext}`;
+    a.download=`trajet-${(dep.name.split(',')[0]).toLowerCase()}-${(arr.name.split(',')[0]).toLowerCase()}-v${APP_VERSION}.${ext}`;
     document.body.appendChild(a); a.click(); a.remove();
     setStatus(ext==='webm'?'Export .webm terminé — convertis en mp4 avec ffmpeg.':'Export .mp4 terminé ✓');
     btn.disabled=false;
