@@ -1,5 +1,8 @@
 # Versions
 
+## 3.2.1
+- Vue satellite plus claire
+
 ## 3.2
 - Sons des véhicules, fabriqués par le code : dans l'aperçu et dans la vidéo exportée, avec réglage du volume
 - Vue satellite (Sentinel-2 cloudless 2016, connexion requise, mention obligatoire inscrite dans l'image)

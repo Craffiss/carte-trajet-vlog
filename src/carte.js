@@ -11,7 +11,7 @@ function style(d,th){
   const s=(data,tolerance=.45,maxzoom=6)=>({type:'geojson',data,maxzoom,tolerance,buffer:32});
   return{version:8,projection:{type:'globe'},transition:{duration:0,delay:0},sources:{sat:{type:'raster',tiles:['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg'],tileSize:256,maxzoom:13},pays:s(src.pays),cote:s(src.cote),front:s(src.front),region:s(src.region,.8),lacs:s(src.lacs),eau:s(src.eau,.6),urbain:s(src.urbain,.8),routes:s(src.routes)},layers:[
     {id:'mer',type:'background',paint:{'background-color':th.mer}},
-    {id:'sat',type:'raster',source:'sat',layout:{visibility:'none'},paint:{'raster-fade-duration':0,'raster-saturation':.12,'raster-contrast':.06}},
+    {id:'sat',type:'raster',source:'sat',layout:{visibility:'none'},paint:{'raster-fade-duration':0,'raster-saturation':.28,'raster-brightness-min':.09,'raster-contrast':.1}},
     {id:'bord2',type:'line',source:'cote',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':th.bord,'line-opacity':.45,'line-width':z(1,8,4,30,8,80)}},
     {id:'bord1',type:'line',source:'cote',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':th.bord,'line-width':z(1,4,4,14,8,38)}},
     {id:'tranche',type:'fill',source:'pays',paint:{'fill-color':th.tranche,'fill-antialias':false,'fill-translate':z(1,['literal',[0,2]],4,['literal',[0,5]],8,['literal',[0,9]])}},
