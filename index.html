@@ -3,12 +3,28 @@
 ===============================================================================
   CARTE TRAJET VLOG — générateur d'animation de trajet pour motion design
 ===============================================================================
-  Version courante : 2.6
-  Fichier          : carte-trajet-vlog-v2.6.html
+  Version courante : 2.7
+  Fichier          : carte-trajet-vlog-v2.7.html
 
 -------------------------------------------------------------------------------
   HISTORIQUE DES VERSIONS
 -------------------------------------------------------------------------------
+
+  v2.7  — Aperçu et export découplés
+          ! L'aperçu tournait à la résolution d'EXPORT : prévisualiser en 4K
+            demandait 8 Mpx par image pour rien, d'où les saccades. L'aperçu a
+            désormais sa propre taille (adaptée à l'écran) ; le cadre n'est
+            porté à la résolution d'export que le temps de l'enregistrement,
+            puis remis à la taille d'aperçu.
+          ! Refonte de la boucle d'animation, scindée en une "scène" qui sait
+            se placer à un instant t donné, et deux pilotes distincts : temps
+            réel pour l'aperçu, pas à pas pour l'export. C'est ce qui rend
+            possible le rendu image par image ci-dessous.
+          + Export "séquence PNG" : chaque image est rendue sans contrainte de
+            temps, en attendant que les tuiles soient chargées, puis empaquetée
+            en ZIP. Aucune image perdue, même en 4K. À assembler avec ffmpeg
+            (la commande est rappelée dans l'interface).
+          + Indicateur de progression pendant l'export
 
   v2.6  — Véhicule qui épouse la route + export 1080p / 4K
           + Les véhicules de profil s'inclinent désormais selon la pente réelle
@@ -123,6 +139,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link href="https://unpkg.com/maplibre-gl@5.0.0/dist/maplibre-gl.css" rel="stylesheet">
 <script src="https://unpkg.com/maplibre-gl@5.0.0/dist/maplibre-gl.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <style>
   *{box-sizing:border-box;}
   html,body{margin:0;padding:0;height:100%;background:#0d1015;font-family:'IBM Plex Sans',sans-serif;}
@@ -169,6 +186,8 @@
   .btn-secondary{background:transparent;color:#f2ede0;border:1px solid rgba(242,237,224,.3);}
   .btn:disabled{opacity:.45;cursor:not-allowed;}
   .btn-row{display:flex;gap:10px;}
+  #progress-wrap{height:4px;background:rgba(242,237,224,.15);border-radius:2px;overflow:hidden;}
+  #progress-bar{height:100%;width:0;background:#c9973a;transition:width .15s linear;}
   #status{font-size:12px;color:#b9beb0;min-height:16px;font-family:'IBM Plex Mono',monospace;}
 
   #stage{flex:1;min-width:320px;display:flex;align-items:center;justify-content:center;
@@ -309,8 +328,10 @@
 
     <div class="btn-row">
       <button class="btn btn-secondary" id="replay-btn" disabled>▶ Aperçu</button>
-      <button class="btn btn-primary" id="export-btn" disabled style="flex:1;">⬇ Exporter</button>
+      <button class="btn btn-primary" id="export-btn" disabled style="flex:1;">⬇ Vidéo</button>
     </div>
+    <button class="btn btn-secondary" id="export-png-btn" disabled>⬇ Séquence PNG (sans saccade)</button>
+    <div id="progress-wrap" style="display:none;"><div id="progress-bar"></div></div>
     <div id="status"></div>
   </div>
 
@@ -322,7 +343,7 @@
 <script>
 /* Version de l'outil — à incrémenter à chaque modification,
    et à reporter dans le bloc HISTORIQUE DES VERSIONS en tête de fichier. */
-const APP_VERSION = '2.6';
+const APP_VERSION = '2.7';
 document.getElementById('version-badge').textContent = APP_VERSION;
 
 const STYLES = {
@@ -415,34 +436,65 @@ let styleKey='positron', projection='globe';
 let cityZoom=9, duration=7000, cruiseBoost=0.6, descentStart=0.70, maxTilt=35;
 let ratio='16:9', exportHeight=1080;
 
-/* ---------- dimensions d'export ----------
-   Le canvas MapLibre fait `taille CSS x devicePixelRatio` pixels. Pour obtenir
-   exactement la résolution voulue, on donne au cadre une taille CSS de
-   cible/dpr, puis on le réduit VISUELLEMENT avec transform:scale — une
-   transformation n'affecte pas la taille de rendu, donc la définition est
-   conservée à l'export. */
+/* ---------- dimensions ----------
+   L'APERÇU et l'EXPORT ont des tailles indépendantes. Prévisualiser à la
+   résolution d'export (8 Mpx en 4K) sature le GPU pour rien : le cadre n'est
+   porté à la résolution cible que pendant l'enregistrement.
+   Le canvas MapLibre fait `taille CSS x devicePixelRatio` pixels ; pour obtenir
+   exactement w x h, on donne au cadre une taille CSS de w/dpr, h/dpr. */
+const PREVIEW_MAX = 900;          // largeur d'aperçu maximale, en px CSS
+let frameMode='preview';          // 'preview' | 'export'
+
 function exportDims(){
   const h=exportHeight;
   return ratio==='16:9'
     ? {w:Math.round(h*16/9), h:h}
     : {w:h===2160?2160:(h===1080?1080:720), h:h===2160?3840:(h===1080?1920:1280)};
 }
-function layoutFrame(){
+function previewDims(){
   const {w,h}=exportDims();
+  const stage=document.getElementById('stage');
+  const availW=Math.max(240,(stage.clientWidth||900)-48);
+  const availH=Math.max(180,(stage.clientHeight||600)-48);
+  const cap=Math.min(PREVIEW_MAX,availW);
+  const s=Math.min(cap/w, availH/h);
+  return {w:Math.round(w*s), h:Math.round(h*s)};
+}
+function layoutFrame(){
+  const {w,h} = frameMode==='export' ? exportDims() : previewDims();
   const dpr=window.devicePixelRatio||1;
   const frame=document.getElementById('map-frame');
   const stage=document.getElementById('stage');
-  // taille CSS qui produira exactement w x h pixels de canvas
   const cssW=w/dpr, cssH=h/dpr;
   frame.style.width=cssW+'px';
   frame.style.height=cssH+'px';
-  // réduction visuelle pour tenir dans la zone d'aperçu
+  // en mode export le cadre dépasse largement l'écran : on le réduit
+  // visuellement, ce qui ne change pas la définition du canvas
   const availW=stage.clientWidth-48, availH=stage.clientHeight-48;
   const scale=Math.min(availW/cssW, availH/cssH, 1);
   frame.style.transform='scale('+scale+')';
   if(map) map.resize();
 }
-window.addEventListener('resize',()=>layoutFrame());
+/* Bascule la taille du cadre et attend que la carte ait fini de se redessiner. */
+async function setFrameMode(mode){
+  if(frameMode===mode) return;
+  frameMode=mode;
+  layoutFrame();
+  await new Promise(r=>setTimeout(r,120));
+  await mapSettled(3000);
+}
+window.addEventListener('resize',()=>{ if(frameMode==='preview') layoutFrame(); });
+
+/* Attend que la carte soit stabilisée (tuiles chargées, rendu terminé). */
+function mapSettled(timeout=1500){
+  return new Promise(resolve=>{
+    let done=false;
+    const finish=()=>{ if(done)return; done=true; map.off('idle',finish); resolve(); };
+    map.on('idle',finish);
+    map.triggerRepaint();
+    setTimeout(finish,timeout);
+  });
+}
 let map, vehicleMarker=null, labelMarkers=[];
 let animRunning=false;
 const statusEl=document.getElementById('status');
@@ -775,24 +827,24 @@ async function previewStatic(){
   if(b) map.fitBounds(b,{padding:90,duration:600});
   document.getElementById('replay-btn').disabled=false;
   document.getElementById('export-btn').disabled=false;
+  document.getElementById('export-png-btn').disabled=false;
 }
 
 /* ---------- animation ---------- */
 const easeInOut = x => x<.5 ? 4*x*x*x : 1-Math.pow(-2*x+2,3)/2;
 
-function runAnimation(onDone){
+/* Prépare une scène et renvoie une fonction apply(t) capable de placer
+   l'animation à N'IMPORTE QUEL instant t (0..1), sans dépendre de l'horloge.
+   C'est ce découplage qui permet un pilote temps réel pour l'aperçu et un
+   pilote pas à pas pour l'export. */
+function createScene(){
   const w=waypoints();
-  if(w.length<2) return;
-  animRunning=true;
-  // Indispensable : le fitBounds de l'aperçu peut encore tourner et se battre
-  // avec nos jumpTo image par image -> zooms erratiques.
+  if(w.length<2) return null;
   map.stop();
   clearMarkers();
   const legs=buildLegs();
   const b=routeBounds();
   const wideCam=map.cameraForBounds(b,{padding:90});
-  // Zoom de croisière : l'auto-fit cadre tout le trajet, ce qui est trop large.
-  // On resserre de `cruiseBoost` niveaux (+0.6 ≈ 50% de zoom en plus).
   const autoZoom = wideCam && isFinite(wideCam.zoom) ? wideCam.zoom : 2;
   const wideZoom = Math.max(0.8, autoZoom + cruiseBoost);
 
@@ -800,48 +852,33 @@ function runAnimation(onDone){
   veh.setLngLat(legs[0].a).addTo(map);
   let shownMode=null;
 
-  // Découplage véhicule / caméra.
-  //  - le véhicule avance en continu de MOVE_IN à MOVE_OUT (il ne fait plus le pied
-  //    de grue pendant les zooms)
-  //  - la caméra dézoome au décollage, croise, puis AMORCE LA DESCENTE pendant que
-  //    le véhicule est encore en approche : le rezoom se termine à l'arrivée,
-  //    il ne démarre plus après elle.
-  const MOVE_IN=.05, MOVE_OUT=.97;      // fenêtre de déplacement du véhicule
-  const OUT_IN=.05,  OUT_END=.20;       // dézoom initial
-  const DESC_IN=descentStart, DESC_END=.97; // descente (réglable au slider)
+  const MOVE_IN=.05, MOVE_OUT=.97;
+  const OUT_IN=.05,  OUT_END=.20;
   const shownStops=new Set();
   addLabel(w[0]);
 
-  const start=performance.now();
-  function frame(now){
-    const t=Math.min(1,(now-start)/duration);
+  return function apply(t, instant){
+    const DESC_IN=descentStart, DESC_END=.97;
     const cruiseT = t<=MOVE_IN ? 0 : t>=MOVE_OUT ? 1 : (t-MOVE_IN)/(MOVE_OUT-MOVE_IN);
     const cur=posAt(legs,cruiseT);
     setRoute(fullPath(legs,cruiseT));
 
-    // l'icône bascule quand on change de segment (voiture -> avion, etc.)
     if(cur.leg.mode!==shownMode){
       shownMode=cur.leg.mode;
       veh.glyph.textContent=shownMode;
     }
 
-    // position + orientation du véhicule
-    // pas d'échantillonnage volontairement large : sur un tracé routier, deux
-    // points consécutifs donnent un angle qui saute à chaque virage
     const eps=.012;
     const p1=posAt(legs,Math.max(0,cruiseT-eps)).coord;
     const p2=posAt(legs,Math.min(1,cruiseT+eps)).coord;
     veh.setLngLat(cur.coord);
-    orientVehicle(veh,shownMode,p1,p2,t===0);
 
-    // étiquettes révélées à mesure qu'on atteint chaque étape
     legs.forEach((l,i)=>{
       if(cruiseT >= l.start+l.frac-0.005 && !shownStops.has(i)){
         shownStops.add(i); addLabel(l.ref);
       }
     });
 
-    // caméra : toujours centrée sur le véhicule, seul le zoom évolue
     let zoom;
     if(t<OUT_IN)        zoom=cityZoom;
     else if(t<OUT_END)  zoom=cityZoom+(wideZoom-cityZoom)*easeInOut((t-OUT_IN)/(OUT_END-OUT_IN));
@@ -850,7 +887,20 @@ function runAnimation(onDone){
     else                zoom=cityZoom;
 
     map.jumpTo({center:cur.coord, zoom});
+    // après jumpTo : la projection écran est à jour, l'orientation est donc juste
+    orientVehicle(veh,shownMode,p1,p2,instant);
+  };
+}
 
+/* Pilote TEMPS RÉEL — pour l'aperçu à l'écran. */
+function runAnimation(onDone){
+  const apply=createScene();
+  if(!apply) return;
+  animRunning=true;
+  const start=performance.now();
+  function frame(now){
+    const t=Math.min(1,(now-start)/duration);
+    apply(t, t===0);
     if(t<1) requestAnimationFrame(frame);
     else { animRunning=false; onDone && onDone(); }
   }
@@ -947,33 +997,114 @@ document.getElementById('replay-btn').onclick=async()=>{
   runAnimation(()=>previewStatic());
 };
 
+function setProgress(p){
+  const w=document.getElementById('progress-wrap');
+  const b=document.getElementById('progress-bar');
+  if(p==null){ w.style.display='none'; b.style.width='0'; return; }
+  w.style.display='block'; b.style.width=Math.round(p*100)+'%';
+}
+function lockUI(on){
+  ['replay-btn','export-btn','export-png-btn'].forEach(id=>
+    document.getElementById(id).disabled=on);
+}
+function fileBase(){
+  const a=(dep&&dep.name.split(',')[0]||'depart').toLowerCase();
+  const b=(arr&&arr.name.split(',')[0]||'arrivee').toLowerCase();
+  return 'trajet-'+a+'-'+b+'-v'+APP_VERSION;
+}
+function downloadBlob(blob,name){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+}
+
+/* ---------- export vidéo (temps réel) ----------
+   Le cadre est porté à la résolution d'export le temps de l'enregistrement
+   seulement, puis remis à sa taille d'aperçu. */
 document.getElementById('export-btn').onclick=async()=>{
   if(animRunning) return;
-  await ensureRoadRoutes();   // pas d'appel réseau pendant l'enregistrement
-  const btn=document.getElementById('export-btn'); btn.disabled=true;
+  lockUI(true);
+  await ensureRoadRoutes();
+  setStatus("Passage en résolution d'export…");
+  await setFrameMode('export');
+
   const canvas=map.getCanvas();
   const stream=canvas.captureStream(30);
   let mime='video/webm;codecs=vp9';
   if(MediaRecorder.isTypeSupported('video/mp4')) mime='video/mp4';
   else if(!MediaRecorder.isTypeSupported(mime)) mime='video/webm';
-  // sans débit adapté, la 4K ressort baveuse
   const bitrate = exportHeight>=2160 ? 40000000 : exportHeight>=1080 ? 12000000 : 6000000;
   const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:bitrate});
-  setStatus('Enregistrement '+canvas.width+'×'+canvas.height+'…');
   const chunks=[];
   rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
-  rec.onstop=()=>{
+  rec.onstop=async()=>{
     const blob=new Blob(chunks,{type:mime});
     const ext=mime.includes('mp4')?'mp4':'webm';
-    const a=document.createElement('a');
-    a.href=URL.createObjectURL(blob);
-    a.download=`trajet-${(dep.name.split(',')[0]).toLowerCase()}-${(arr.name.split(',')[0]).toLowerCase()}-v${APP_VERSION}.${ext}`;
-    document.body.appendChild(a); a.click(); a.remove();
+    downloadBlob(blob, fileBase()+'.'+ext);
     setStatus(ext==='webm'?'Export .webm terminé — convertis en mp4 avec ffmpeg.':'Export .mp4 terminé ✓');
-    btn.disabled=false;
+    setProgress(null);
+    await setFrameMode('preview');
+    lockUI(false); previewStatic();
   };
+
+  setStatus('Enregistrement '+canvas.width+'×'+canvas.height+'…');
   rec.start();
-  runAnimation(()=>setTimeout(()=>rec.stop(),500));
+  const apply=createScene();
+  if(!apply){ rec.stop(); return; }
+  animRunning=true;
+  const start=performance.now();
+  (function frame(now){
+    const t=Math.min(1,(now-start)/duration);
+    apply(t, t===0);
+    setProgress(t);
+    if(t<1) requestAnimationFrame(frame);
+    else { animRunning=false; setTimeout(()=>rec.stop(),500); }
+  })(performance.now());
+};
+
+/* ---------- export séquence PNG (image par image) ----------
+   Chaque image est rendue SANS contrainte de temps : on attend que la carte
+   soit stabilisée avant de la capturer. Aucune image perdue, même en 4K,
+   contrairement à l'enregistrement temps réel qui doit suivre l'horloge. */
+document.getElementById('export-png-btn').onclick=async()=>{
+  if(animRunning) return;
+  if(typeof JSZip==='undefined'){ setStatus('JSZip non chargé (connexion ?)'); return; }
+  const fps=30, frames=Math.max(2,Math.round(duration/1000*fps));
+  if(exportHeight>=2160 && !confirm(
+      frames+" images en 4K : l'archive peut peser plusieurs centaines de Mo "+
+      'et le rendu prendre plusieurs minutes. Continuer ?')) return;
+
+  lockUI(true);
+  await ensureRoadRoutes();
+  setStatus("Passage en résolution d'export…");
+  await setFrameMode('export');
+
+  const apply=createScene();
+  if(!apply){ lockUI(false); await setFrameMode('preview'); return; }
+  animRunning=true;
+  const zip=new JSZip();
+  const canvas=map.getCanvas();
+
+  for(let i=0;i<frames;i++){
+    const t=i/(frames-1);
+    apply(t, i===0);
+    await mapSettled(4000);          // on attend les tuiles, pas l'horloge
+    const blob=await new Promise(res=>canvas.toBlob(res,'image/png'));
+    if(blob) zip.file('frame_'+String(i).padStart(5,'0')+'.png', blob);
+    setProgress(i/frames);
+    setStatus('Rendu image '+(i+1)+'/'+frames+' — '+canvas.width+'x'+canvas.height);
+  }
+
+  setStatus("Compression de l'archive…");
+  const zipBlob=await zip.generateAsync({type:'blob'},m=>setProgress(m.percent/100));
+  downloadBlob(zipBlob, fileBase()+'-png-'+fps+'fps.zip');
+
+  animRunning=false; setProgress(null);
+  setStatus('Séquence exportée. ffmpeg -framerate '+fps+
+            ' -i frame_%05d.png -c:v libx264 -pix_fmt yuv420p sortie.mp4');
+  await setFrameMode('preview');
+  lockUI(false); previewStatic();
 };
 
 renderTransport();
