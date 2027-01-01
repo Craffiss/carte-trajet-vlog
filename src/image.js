@@ -3,6 +3,8 @@ import {VEHICULES,ENCRE,poser,montagne,nuage} from './dessin.js';
 import {zoomPour} from './carte.js';
 const lim=(x,a=0,b=1)=>Math.max(a,Math.min(b,x)),pente=(x,a,b)=>lim((x-a)/(b-a));
 const police=(t,g=600)=>`${g} ${t}px "Fredoka Variable",sans-serif`;
+// mention exigée par la licence CC BY 4.0 des images satellite
+const CREDIT='EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016)';
 let nuages=null;
 function semer(){let s=7;const r=()=>(s=(s*16807)%2147483647)/2147483647;nuages=[];for(let i=0;i<420;i++){const p=[r()*360-180,Math.asin(r()*1.8-.9)/RAD];nuages.push({p,v:vec(p),s:.6+r()*.7});}}
 /* Dessine UNE image complète à l'instant t. L'aperçu et l'export passent tous les
@@ -78,7 +80,7 @@ export function creerImage(map,d){
     const th=o.theme;c.setTransform(k,0,0,k,0,0);c.globalAlpha=1;const r=preparer(f);
     fond(c,th,r,o);c.drawImage(carte,0,0,L,H);
     const caches=film.etapes.map(e=>vec(e.ll));
-    if(o.decor){const a=pente(z,2.6,3.6);if(a>0)for(const m of monts){if(!vu(m.v))continue;const q=proj(m.p);if(!dedans(q,40))continue;c.globalAlpha=a;montagne(c,q[0],q[1],(.55+m.h/7000)*(.8+.16*Math.min(6,z-2.6)),th);}c.globalAlpha=1;}
+    if(o.decor&&!th.sat){const a=pente(z,2.6,3.6);if(a>0)for(const m of monts){if(!vu(m.v))continue;const q=proj(m.p);if(!dedans(q,40))continue;c.globalAlpha=a;montagne(c,q[0],q[1],(.55+m.h/7000)*(.8+.16*Math.min(6,z-2.6)),th);}c.globalAlpha=1;}
     film.troncons.forEach(s=>{if(s.i<f.s.i)tracer(c,s,s.L,o.coul,o.taille);});if(f.d>0)tracer(c,f.s,f.d,o.coul,o.taille);
     if(o.noms){c.textAlign='center';c.textBaseline='middle';
       for(const l of etiq){const a=pente(z,l.z,l.z+.35)*(l.c?1-pente(z,6.2,6.8):1)*(z<5?bord(l.v):1);if(a<=0||!vu(l.v))continue;if(!l.c&&caches.some(v=>dot(v,l.v)>1-3e-6))continue;const q=proj(l.p);if(!dedans(q,90))continue;
@@ -92,6 +94,7 @@ export function creerImage(map,d){
       const q=proj(f.pos);poser(c,V.f,q[0],q[1],cap(s,f.d,s.mode==='avion'?6:16,f.w),e,incl,leve,f.t*11);
     }
     if(o.decor){const a=pente(z,2.4,3.2)*(1-pente(z,5,6))*.92;if(a>0){const cx=f.t*.25;for(const n of nuages){const p=[n.p[0]+cx,n.p[1]];if(!vu(n.v))continue;const q=proj(p);if(!dedans(q,120))continue;const loin=Math.hypot(q[0]-L/2,q[1]-H/2)/Math.hypot(L,H);const g=bord(n.v);if(g>0)nuage(c,q[0],q[1],n.s*Math.min(1.5,.35+.42*(z-2.4)),a*g*pente(loin,.16,.3));}}}
+    if(th.sat){c.font=police(11,500);c.textAlign='right';c.textBaseline='alphabetic';c.lineJoin='round';c.globalAlpha=.8;c.lineWidth=2.5;c.strokeStyle='rgba(8,16,32,.7)';c.fillStyle='#fff';for(const f of['strokeText','fillText'])c[f](CREDIT,L-12,H-10);c.globalAlpha=1;}
     const pris=[];bulles.reverse().forEach(b=>bulle(c,...b,o,pris));
     if(o.compteur){const t=Math.round(f.parcouru).toLocaleString('fr-FR')+' km';c.font=police(30,650);const w=c.measureText(Math.round(film.km).toLocaleString('fr-FR')+' km').width+44;c.fillStyle='rgba(34,48,92,.25)';c.beginPath();c.roundRect(32,H-88+4,w,56,28);c.fill();c.fillStyle='#fff';c.beginPath();c.roundRect(32,H-88,w,56,28);c.fill();c.fillStyle=ENCRE;c.textAlign='center';c.textBaseline='middle';c.fillText(t,32+w/2,H-58);}
   }

@@ -4,7 +4,9 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Carte trajet vlog</title>
 <meta name="description" content="Crée une animation de ton trajet sur une carte cartoon et exporte-la en vidéo.">
-<link rel="stylesheet" href="assets/app.css?v=3.1">
+<link rel="apple-touch-icon" href="assets/icone-180.png"><link rel="icon" type="image/png" href="assets/icone-64.png"><link rel="manifest" href="assets/app.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Carte trajet"><meta name="theme-color" content="#cfeaf6">
+<link rel="stylesheet" href="assets/app.css?v=3.2">
 </head>
 <body>
 <div id="panneau">
@@ -17,6 +19,9 @@
   <label class="case">Montagnes et nuages<input type="checkbox" id="decor"></label>
   <label class="case">Compteur de kilomètres<input type="checkbox" id="compteur"></label>
   <div class="reg"><label for="taille">Taille du véhicule et du tracé</label><output id="taille-v"></output><input type="range" id="taille" min=".6" max="1.8" step=".1"></div>
+  <h2>Son</h2>
+  <label class="case">Bruits des véhicules<input type="checkbox" id="son"></label>
+  <div class="reg" id="bloc-volume"><label for="volume">Volume</label><output id="volume-v"></output><input type="range" id="volume" min=".1" max="1" step=".05"></div>
   <h2>Caméra</h2><div id="camera" class="choix"></div>
   <label class="case" id="bloc-escales">Zoomer sur chaque étape<input type="checkbox" id="escales"></label>
   <div class="reg" id="bloc-ville"><label for="zoomVille">Largeur visible sur les villes</label><output id="zoomVille-v"></output><input type="range" id="zoomVille" min="60" max="800" step="10"></div>
@@ -26,13 +31,13 @@
   <div style="margin-top:14px" id="projection" class="choix"></div>
   <h2>Vidéo</h2><div id="format" class="choix"></div>
   <div class="duo"><div><span>Définition</span><div id="def" class="choix"></div></div><div><span>Images par seconde</span><div id="fps" class="choix"></div></div></div>
-  <p class="credit">Cartes Natural Earth, villes GeoNames</p>
+  <p class="credit">Cartes Natural Earth, villes GeoNames. Vue satellite : <a href="https://cloudless.eox.at">EOxCloudless</a> par EOX IT Services GmbH (données Copernicus Sentinel modifiées 2016), <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>
 </div>
-<footer><p id="etat" role="status"></p><button type="button" id="exporter">Exporter la vidéo</button></footer>
+<footer><p id="etat" role="status"></p><button type="button" id="partager" hidden>Enregistrer ou partager</button><button type="button" id="exporter">Exporter la vidéo</button></footer>
 </div>
 <main><div id="scene"><div id="cadre"><div id="carte"></div><canvas id="vue"></canvas><div id="attente">Chargement de la carte…</div></div></div>
 <div id="lecture"><button type="button" id="lire">Lire</button><input type="range" id="temps" min="0" max="1000" step="1" value="0" aria-label="Position dans la vidéo"><span id="chrono"></span><span id="bilan"></span></div></main>
 
-<script src="assets/app.js?v=3.1"></script>
+<script src="assets/app.js?v=3.2"></script>
 </body>
 </html>

@@ -1,5 +1,12 @@
 # Versions
 
+## 3.2
+- Sons des véhicules, fabriqués par le code : dans l'aperçu et dans la vidéo exportée, avec réglage du volume
+- Vue satellite (Sentinel-2 cloudless 2016, connexion requise, mention obligatoire inscrite dans l'image)
+- Style Prairie par défaut
+- Logo pour l'écran d'accueil
+- Sur téléphone, bouton « Enregistrer ou partager » à la fin de l'export
+
 ## 3.1
 - Le bouton Annuler fonctionne à tout moment pendant un export
 

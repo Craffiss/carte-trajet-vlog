@@ -12,6 +12,8 @@ fs.mkdirSync(out+'/assets',{recursive:true});
 fs.writeFileSync(out+'/index.html',faire(`<link rel="stylesheet" href="assets/app.css?v=${V}">`,'',`<script src="assets/app.js?v=${V}"></script>`));fs.writeFileSync(out+'/assets/app.js',js);fs.writeFileSync(out+'/assets/app.css',css);
 for(const n of['carte','reseau'])if(path.resolve(data+n+'.bin')!==path.resolve(`${out}/assets/${n}.bin`))fs.copyFileSync(data+n+'.bin',`${out}/assets/${n}.bin`);
 fs.mkdirSync(process.env.SEUL||ici+'/dist',{recursive:true});
+// le fichier unique n'a pas de dossier à côté : on retire les liens vers les icônes
+const sansIcones=p=>p.replace(/<link rel="(apple-touch-icon|icon|manifest)"[^>]*>/g,'');
 const seul=(process.env.SEUL||ici+'/dist')+`/carte-trajet-v${V}.html`;
-fs.writeFileSync(seul,faire(`<style>${css}</style>`,['carte','reseau'].map(n=>`<script type="text/plain" id="data-${n}">${fs.readFileSync(data+n+'.bin').toString('base64')}</script>`).join('\n'),`<script>${js.replace(/<\/script/gi,'<\\/script')}</script>`));
+fs.writeFileSync(seul,sansIcones(faire(`<style>${css}</style>`,['carte','reseau'].map(n=>`<script type="text/plain" id="data-${n}">${fs.readFileSync(data+n+'.bin').toString('base64')}</script>`).join('\n'),`<script>${js.replace(/<\/script/gi,'<\\/script')}</script>`)));
 console.log(seul,(fs.statSync(seul).size/1e6).toFixed(1)+' Mo','js',(js.length/1e6).toFixed(2));

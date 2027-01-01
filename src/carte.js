@@ -9,8 +9,9 @@ function style(d,th){
   if(!src){const c=Object.values(d.countries.objects)[0];
     src={pays:geo(d.countries),cote:mesh(d.countries,c,(a,b)=>a===b),front:mesh(d.countries,c,(a,b)=>a!==b),region:geo(d.admin1),lacs:geo(d.lakes),eau:geo(d.rivers),urbain:geo(d.urban),routes:geo(d.routes)};}
   const s=(data,tolerance=.45,maxzoom=6)=>({type:'geojson',data,maxzoom,tolerance,buffer:32});
-  return{version:8,projection:{type:'globe'},transition:{duration:0,delay:0},sources:{pays:s(src.pays),cote:s(src.cote),front:s(src.front),region:s(src.region,.8),lacs:s(src.lacs),eau:s(src.eau,.6),urbain:s(src.urbain,.8),routes:s(src.routes)},layers:[
+  return{version:8,projection:{type:'globe'},transition:{duration:0,delay:0},sources:{sat:{type:'raster',tiles:['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg'],tileSize:256,maxzoom:13},pays:s(src.pays),cote:s(src.cote),front:s(src.front),region:s(src.region,.8),lacs:s(src.lacs),eau:s(src.eau,.6),urbain:s(src.urbain,.8),routes:s(src.routes)},layers:[
     {id:'mer',type:'background',paint:{'background-color':th.mer}},
+    {id:'sat',type:'raster',source:'sat',layout:{visibility:'none'},paint:{'raster-fade-duration':0,'raster-saturation':.12,'raster-contrast':.06}},
     {id:'bord2',type:'line',source:'cote',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':th.bord,'line-opacity':.45,'line-width':z(1,8,4,30,8,80)}},
     {id:'bord1',type:'line',source:'cote',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':th.bord,'line-width':z(1,4,4,14,8,38)}},
     {id:'tranche',type:'fill',source:'pays',paint:{'fill-color':th.tranche,'fill-antialias':false,'fill-translate':z(1,['literal',[0,2]],4,['literal',[0,5]],8,['literal',[0,9]])}},
@@ -33,7 +34,9 @@ export async function creerCarte(el,d,th){
   return map;
 }
 export function habiller(th,visites){
-  const p=(i,k,v)=>map.setPaintProperty(i,k,v);
+  const p=(i,k,v)=>map.setPaintProperty(i,k,v),voir=(i,v)=>map.setLayoutProperty(i,'visibility',v?'visible':'none');
+  voir('sat',th.sat);for(const i of['bord1','bord2','tranche','pays','urbain','eau','lacs','cote'])voir(i,!th.sat);
+  for(const i of['route','routeB'])p(i,'line-opacity',z(4.8,0,6,th.sat?.55:1));p('region','line-opacity',z(4,0,5.2,th.sat?.35:.9));p('front','line-opacity',th.sat?.8:1);
   p('mer','background-color',th.mer);p('bord1','line-color',th.bord);p('bord2','line-color',th.bord);p('tranche','fill-color',th.tranche);
   p('pays','fill-color',coucheVisite(th,visites));p('urbain','fill-color',th.ville);p('route','line-color',th.route);p('routeB','line-color',th.routeB);p('region','line-color',th.region);p('eau','line-color',th.mer);p('lacs','fill-color',th.mer);p('front','line-color',th.frontiere);p('cote','line-color',th.cote);
 }
