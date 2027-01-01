@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Carte trajet vlog</title>
+<meta name="description" content="Crée une animation de ton trajet sur une carte cartoon et exporte-la en vidéo.">
+<!--STYLE-->
+</head>
+<body>
+<div id="panneau">
+<div id="reglages">
+  <header><h1>Carte trajet</h1><span id="version"></span></header>
+  <div id="etapes"></div><button type="button" id="ajouter">Ajouter une étape</button>
+  <h2>Style</h2><div id="themes"></div>
+  <label class="case">Couleur du tracé<input type="color" id="coul"></label>
+  <label class="case">Noms des pays et des villes<input type="checkbox" id="noms"></label>
+  <label class="case">Montagnes et nuages<input type="checkbox" id="decor"></label>
+  <label class="case">Compteur de kilomètres<input type="checkbox" id="compteur"></label>
+  <div class="reg"><label for="taille">Taille du véhicule et du tracé</label><output id="taille-v"></output><input type="range" id="taille" min=".6" max="1.8" step=".1"></div>
+  <h2>Caméra</h2><div id="camera" class="choix"></div>
+  <label class="case" id="bloc-escales">Zoomer sur chaque étape<input type="checkbox" id="escales"></label>
+  <div class="reg" id="bloc-ville"><label for="zoomVille">Largeur visible sur les villes</label><output id="zoomVille-v"></output><input type="range" id="zoomVille" min="60" max="800" step="10"></div>
+  <div class="reg" id="bloc-vol"><label for="zoomVol">Plan pendant le trajet</label><output id="zoomVol-v"></output><input type="range" id="zoomVol" min=".2" max="1.6" step=".05"></div>
+  <div class="reg"><label for="inclinaison">Inclinaison</label><output id="inclinaison-v"></output><input type="range" id="inclinaison" min="0" max="50" step="5"></div>
+  <div class="reg"><label for="duree">Durée</label><output id="duree-v"></output><input type="range" id="duree" min="4" max="60" step="1"></div>
+  <div style="margin-top:14px" id="projection" class="choix"></div>
+  <h2>Vidéo</h2><div id="format" class="choix"></div>
+  <div class="duo"><div><span>Définition</span><div id="def" class="choix"></div></div><div><span>Images par seconde</span><div id="fps" class="choix"></div></div></div>
+  <p class="credit">Cartes Natural Earth, villes GeoNames</p>
+</div>
+<footer><p id="etat" role="status"></p><button type="button" id="exporter">Exporter la vidéo</button></footer>
+</div>
+<main><div id="scene"><div id="cadre"><div id="carte"></div><canvas id="vue"></canvas><div id="attente">Chargement de la carte…</div></div></div>
+<div id="lecture"><button type="button" id="lire">Lire</button><input type="range" id="temps" min="0" max="1000" step="1" value="0" aria-label="Position dans la vidéo"><span id="chrono"></span><span id="bilan"></span></div></main>
+<!--DONNEES-->
+<!--SCRIPT-->
+</body>
+</html>

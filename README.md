@@ -1,26 +1,23 @@
 # Carte trajet vlog
 
-Générateur d'animations de trajet sur carte, à intégrer dans un montage vidéo.
+Crée une animation de trajet sur une carte cartoon et l'exporte en vidéo. Tout se passe dans le navigateur.
 
-## Utilisation
-
-Ouvrir `index.html` dans un navigateur (connexion internet requise), choisir un départ et une arrivée, puis lancer l'aperçu ou l'export.
-
-- Étapes intermédiaires, avec un moyen de transport par segment
-- Itinéraires routiers réels en voiture et à pied
-- Globe 3D ou carte plate, couleurs personnalisables
-- Export vidéo ou séquence PNG, jusqu'en 4K, en 16:9 ou 9:16
-
-Assembler une séquence PNG :
+## Développer
 
 ```
-ffmpeg -framerate 30 -i frame_%05d.png -c:v libx264 -pix_fmt yuv420p sortie.mp4
+npm install
+npm run build                # index.html, assets/ et dist/carte-trajet-vX.Y.html
+python3 -m http.server       # puis ouvrir http://localhost:8000
 ```
 
-## Versions
+Le fichier de `dist/` contient tout et s'ouvre d'un double-clic.
 
-Chaque version a son commit depuis la v1.0. Le détail est dans l'en-tête de `index.html`.
+- `src/trajet.js` : tracés, caméra et minutage
+- `src/image.js` : dessin d'une image, commun à l'aperçu et à l'export
+- `src/dessin.js` et `src/themes.js` : véhicules, décor, couleurs
+- `src/reseau.worker.js` : calcul d'itinéraire
+- `donnees/` : scripts qui ont préparé `assets/*.bin` (gardés pour référence, ils attendent les fichiers Natural Earth)
 
-## Services utilisés
+## Sources
 
-MapLibre GL, fonds de carte CARTO, géocodage Nominatim (OpenStreetMap), routage OSRM (serveur de démo, usage non commercial).
+Natural Earth (domaine public), GeoNames (CC BY 4.0), réseau maritime searoute-js (MIT), MapLibre GL, Mediabunny, police Fredoka (OFL). La recherche en ligne facultative passe par Nominatim (© OpenStreetMap).
