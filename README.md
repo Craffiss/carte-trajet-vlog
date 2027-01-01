@@ -19,7 +19,7 @@ ffmpeg -framerate 30 -i frame_%05d.png -c:v libx264 -pix_fmt yuv420p sortie.mp4
 
 ## Versions
 
-Chaque version a son commit (v1.0 à v2.7). Le détail est dans l'en-tête de `index.html`.
+Chaque version a son commit depuis la v1.0. Le détail est dans l'en-tête de `index.html`.
 
 ## Services utilisés
 

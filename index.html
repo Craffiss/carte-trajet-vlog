@@ -3,12 +3,19 @@
 ===============================================================================
   CARTE TRAJET VLOG — générateur d'animation de trajet pour motion design
 ===============================================================================
-  Version courante : 2.7
-  Fichier          : carte-trajet-vlog-v2.7.html
+  Version courante : 2.8
+  Fichier          : index.html
 
 -------------------------------------------------------------------------------
   HISTORIQUE DES VERSIONS
 -------------------------------------------------------------------------------
+
+  v2.8  — Véhicule et noms de villes présents dans les exports
+          ! Ils étaient affichés par-dessus la carte et manquaient donc dans
+            les fichiers exportés. Ils sont maintenant dessinés dans l'image.
+          ! L'export a le même cadrage et les mêmes proportions que l'aperçu :
+            seule la densité de pixels change.
+          ! preserveDrawingBuffer passé au format attendu par MapLibre 5
 
   v2.7  — Aperçu et export découplés
           ! L'aperçu tournait à la résolution d'EXPORT : prévisualiser en 4K
@@ -343,7 +350,7 @@
 <script>
 /* Version de l'outil — à incrémenter à chaque modification,
    et à reporter dans le bloc HISTORIQUE DES VERSIONS en tête de fichier. */
-const APP_VERSION = '2.7';
+const APP_VERSION = '2.8';
 document.getElementById('version-badge').textContent = APP_VERSION;
 
 const STYLES = {
@@ -437,43 +444,34 @@ let cityZoom=9, duration=7000, cruiseBoost=0.6, descentStart=0.70, maxTilt=35;
 let ratio='16:9', exportHeight=1080;
 
 /* ---------- dimensions ----------
-   L'APERÇU et l'EXPORT ont des tailles indépendantes. Prévisualiser à la
-   résolution d'export (8 Mpx en 4K) sature le GPU pour rien : le cadre n'est
-   porté à la résolution cible que pendant l'enregistrement.
-   Le canvas MapLibre fait `taille CSS x devicePixelRatio` pixels ; pour obtenir
-   exactement w x h, on donne au cadre une taille CSS de w/dpr, h/dpr. */
+   Le cadre garde TOUJOURS la même taille à l'écran. Pour exporter, on augmente
+   seulement la densité de pixels de la carte : cadrage et proportions sont donc
+   identiques à l'aperçu, quelle que soit la résolution. */
 const PREVIEW_MAX = 900;          // largeur d'aperçu maximale, en px CSS
 let frameMode='preview';          // 'preview' | 'export'
 
 function exportDims(){
-  const h=exportHeight;
-  return ratio==='16:9'
-    ? {w:Math.round(h*16/9), h:h}
-    : {w:h===2160?2160:(h===1080?1080:720), h:h===2160?3840:(h===1080?1920:1280)};
+  const long=Math.round(exportHeight*16/9);
+  return ratio==='16:9' ? {w:long,h:exportHeight} : {w:exportHeight,h:long};
 }
 function previewDims(){
-  const {w,h}=exportDims();
   const stage=document.getElementById('stage');
-  const availW=Math.max(240,(stage.clientWidth||900)-48);
-  const availH=Math.max(180,(stage.clientHeight||600)-48);
-  const cap=Math.min(PREVIEW_MAX,availW);
-  const s=Math.min(cap/w, availH/h);
-  return {w:Math.round(w*s), h:Math.round(h*s)};
+  const availW=Math.max(240,Math.min(PREVIEW_MAX,(stage.clientWidth||900)-48));
+  const availH=window.innerWidth<=820 ? window.innerHeight*.75
+             : Math.max(180,(stage.clientHeight||600)-48);
+  const [rw,rh]=ratio==='16:9'?[16,9]:[9,16];
+  const k=Math.floor(Math.min(availW/rw,availH/rh));   // multiple entier : ratio exact
+  return {w:rw*k,h:rh*k};
 }
 function layoutFrame(){
-  const {w,h} = frameMode==='export' ? exportDims() : previewDims();
-  const dpr=window.devicePixelRatio||1;
+  const {w,h}=previewDims();
   const frame=document.getElementById('map-frame');
-  const stage=document.getElementById('stage');
-  const cssW=w/dpr, cssH=h/dpr;
-  frame.style.width=cssW+'px';
-  frame.style.height=cssH+'px';
-  // en mode export le cadre dépasse largement l'écran : on le réduit
-  // visuellement, ce qui ne change pas la définition du canvas
-  const availW=stage.clientWidth-48, availH=stage.clientHeight-48;
-  const scale=Math.min(availW/cssW, availH/cssH, 1);
-  frame.style.transform='scale('+scale+')';
-  if(map) map.resize();
+  frame.style.width=w+'px';
+  frame.style.height=h+'px';
+  if(!map) return;
+  // le petit epsilon évite de perdre un pixel à l'arrondi (1919 au lieu de 1920)
+  map.setPixelRatio(frameMode==='export' ? exportDims().w/w+1e-6 : (window.devicePixelRatio||1));
+  map.resize();
 }
 /* Bascule la taille du cadre et attend que la carte ait fini de se redessiner. */
 async function setFrameMode(mode){
@@ -687,7 +685,7 @@ function initMap(){
     container:'map',
     style: STYLES[styleKey],
     center:[10,30], zoom:1.4,
-    preserveDrawingBuffer:true,   // required for video capture
+    canvasContextAttributes:{preserveDrawingBuffer:true},   // requis pour la capture (syntaxe MapLibre 5)
     attributionControl:{compact:true},
     interactive:true
   });
@@ -1019,17 +1017,97 @@ function downloadBlob(blob,name){
   setTimeout(()=>URL.revokeObjectURL(a.href),10000);
 }
 
-/* ---------- export vidéo (temps réel) ----------
-   Le cadre est porté à la résolution d'export le temps de l'enregistrement
-   seulement, puis remis à sa taille d'aperçu. */
-document.getElementById('export-btn').onclick=async()=>{
-  if(animRunning) return;
-  lockUI(true);
-  await ensureRoadRoutes();
-  setStatus("Passage en résolution d'export…");
-  await setFrameMode('export');
+/* ---------- image exportée ----------
+   Le véhicule et les étiquettes sont des éléments HTML posés sur la carte : ils
+   n'existent pas dans son canvas. On recompose donc chaque image (carte +
+   étiquettes + véhicule) dans un second canvas, et c'est lui qu'on exporte. */
+function screenPos(marker){
+  const p=marker.getLngLat(), c=map.getCenter().lng;
+  let lng=p.lng;
+  while(lng-c>180) lng-=360;
+  while(lng-c<-180) lng+=360;
+  return map.project([lng,p.lat]);
+}
+function drawCenteredText(ctx,text,x,y){
+  ctx.textAlign='center'; ctx.textBaseline='alphabetic';
+  const m=ctx.measureText(text);
+  ctx.fillText(text,x,y+(m.fontBoundingBoxAscent-m.fontBoundingBoxDescent)/2);
+}
+function createComposer(){
+  const src=map.getCanvas();
+  const out=document.createElement('canvas');
+  out.width=src.width; out.height=src.height;
+  const ctx=out.getContext('2d');
+  const k=src.width/map.getContainer().clientWidth;   // px CSS -> px exportés
 
-  const canvas=map.getCanvas();
+  function compose(){
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.fillStyle='#000'; ctx.fillRect(0,0,out.width,out.height);
+    ctx.drawImage(src,0,0);
+
+    if(vehicleMarker){
+      const p=screenPos(vehicleMarker);
+      ctx.save();
+      ctx.scale(k,k);
+      ctx.shadowColor='rgba(0,0,0,.35)'; ctx.shadowBlur=8*k; ctx.shadowOffsetY=2*k;
+      ctx.translate(p.x,p.y);
+      ctx.rotate(vehicleMarker.getRotation()*R);
+      if(vehicleMarker.glyph.style.transform.includes('-1')) ctx.scale(-1,1);
+      ctx.font='30px "IBM Plex Sans",sans-serif'; ctx.fillStyle='#000';
+      drawCenteredText(ctx,vehicleMarker.glyph.textContent,0,0);
+      ctx.restore();
+    }
+
+    labelMarkers.forEach(m=>{
+      const el=m.getElement();
+      // étape passée de l'autre côté du globe
+      if(map.transform.isLocationOccluded && map.transform.isLocationOccluded(m.getLngLat())) return;
+      const p=screenPos(m), w=el.offsetWidth, h=el.offsetHeight;
+      ctx.save();
+      ctx.scale(k,k);
+      ctx.shadowColor='rgba(0,0,0,.25)'; ctx.shadowBlur=8*k; ctx.shadowOffsetY=2*k;
+      ctx.fillStyle='rgba(255,255,255,.94)';
+      ctx.beginPath(); ctx.roundRect(p.x-w/2,p.y-h,w,h,h/2); ctx.fill();
+      ctx.shadowColor='transparent';
+      ctx.font='600 12px "IBM Plex Sans",sans-serif'; ctx.fillStyle='#1a1a1a';
+      drawCenteredText(ctx,el.textContent,p.x,p.y-h/2);
+      ctx.restore();
+    });
+  }
+  return {canvas:out,compose};
+}
+
+/* Cadre commun aux deux exports : passe en haute définition, lance le travail,
+   puis rend toujours la main à l'aperçu, même en cas d'erreur. */
+async function withExport(job){
+  if(animRunning) return;
+  animRunning=true;
+  lockUI(true);
+  let msg='';
+  try{
+    await ensureRoadRoutes();
+    setStatus("Passage en résolution d'export…");
+    await setFrameMode('export');
+    const apply=createScene();
+    apply(0,true);
+    await mapSettled(4000);
+    msg=await job(apply,createComposer());
+  }catch(e){
+    console.error(e);
+    msg="L'export a échoué : "+e.message;
+  }
+  setProgress(null);
+  await setFrameMode('preview');
+  animRunning=false;
+  lockUI(false);
+  await previewStatic();
+  setStatus(msg);
+}
+
+/* ---------- export vidéo (temps réel) ---------- */
+document.getElementById('export-btn').onclick=()=>withExport(async(apply,comp)=>{
+  const {canvas,compose}=comp;
+  compose();
   const stream=canvas.captureStream(30);
   let mime='video/webm;codecs=vp9';
   if(MediaRecorder.isTypeSupported('video/mp4')) mime='video/mp4';
@@ -1038,73 +1116,61 @@ document.getElementById('export-btn').onclick=async()=>{
   const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:bitrate});
   const chunks=[];
   rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
-  rec.onstop=async()=>{
-    const blob=new Blob(chunks,{type:mime});
-    const ext=mime.includes('mp4')?'mp4':'webm';
-    downloadBlob(blob, fileBase()+'.'+ext);
-    setStatus(ext==='webm'?'Export .webm terminé — convertis en mp4 avec ffmpeg.':'Export .mp4 terminé ✓');
-    setProgress(null);
-    await setFrameMode('preview');
-    lockUI(false); previewStatic();
-  };
+  const stopped=new Promise((res,rej)=>{
+    rec.onstop=res;
+    rec.onerror=e=>rej(e.error||new Error('enregistrement interrompu'));
+  });
 
   setStatus('Enregistrement '+canvas.width+'×'+canvas.height+'…');
-  rec.start();
-  const apply=createScene();
-  if(!apply){ rec.stop(); return; }
-  animRunning=true;
-  const start=performance.now();
-  (function frame(now){
-    const t=Math.min(1,(now-start)/duration);
-    apply(t, t===0);
-    setProgress(t);
-    if(t<1) requestAnimationFrame(frame);
-    else { animRunning=false; setTimeout(()=>rec.stop(),500); }
-  })(performance.now());
-};
+  map.on('render',compose);        // recompose dès que la carte a dessiné
+  try{
+    rec.start();
+    await new Promise(done=>{
+      const start=performance.now();
+      (function frame(){
+        const t=Math.min(1,(performance.now()-start)/duration);
+        apply(t,false);
+        setProgress(t);
+        if(t<1) requestAnimationFrame(frame); else setTimeout(done,500);
+      })();
+    });
+    rec.stop();
+    await stopped;
+  }finally{ map.off('render',compose); }
+
+  const ext=mime.includes('mp4')?'mp4':'webm';
+  downloadBlob(new Blob(chunks,{type:mime}), fileBase()+'.'+ext);
+  return ext==='webm'?'Export .webm terminé — convertis en mp4 avec ffmpeg.':'Export .mp4 terminé ✓';
+});
 
 /* ---------- export séquence PNG (image par image) ----------
    Chaque image est rendue SANS contrainte de temps : on attend que la carte
-   soit stabilisée avant de la capturer. Aucune image perdue, même en 4K,
-   contrairement à l'enregistrement temps réel qui doit suivre l'horloge. */
-document.getElementById('export-png-btn').onclick=async()=>{
-  if(animRunning) return;
+   soit stabilisée avant de la capturer, donc aucune image n'est perdue. */
+document.getElementById('export-png-btn').onclick=()=>{
   if(typeof JSZip==='undefined'){ setStatus('JSZip non chargé (connexion ?)'); return; }
   const fps=30, frames=Math.max(2,Math.round(duration/1000*fps));
   if(exportHeight>=2160 && !confirm(
       frames+" images en 4K : l'archive peut peser plusieurs centaines de Mo "+
       'et le rendu prendre plusieurs minutes. Continuer ?')) return;
 
-  lockUI(true);
-  await ensureRoadRoutes();
-  setStatus("Passage en résolution d'export…");
-  await setFrameMode('export');
-
-  const apply=createScene();
-  if(!apply){ lockUI(false); await setFrameMode('preview'); return; }
-  animRunning=true;
-  const zip=new JSZip();
-  const canvas=map.getCanvas();
-
-  for(let i=0;i<frames;i++){
-    const t=i/(frames-1);
-    apply(t, i===0);
-    await mapSettled(4000);          // on attend les tuiles, pas l'horloge
-    const blob=await new Promise(res=>canvas.toBlob(res,'image/png'));
-    if(blob) zip.file('frame_'+String(i).padStart(5,'0')+'.png', blob);
-    setProgress(i/frames);
-    setStatus('Rendu image '+(i+1)+'/'+frames+' — '+canvas.width+'x'+canvas.height);
-  }
-
-  setStatus("Compression de l'archive…");
-  const zipBlob=await zip.generateAsync({type:'blob'},m=>setProgress(m.percent/100));
-  downloadBlob(zipBlob, fileBase()+'-png-'+fps+'fps.zip');
-
-  animRunning=false; setProgress(null);
-  setStatus('Séquence exportée. ffmpeg -framerate '+fps+
-            ' -i frame_%05d.png -c:v libx264 -pix_fmt yuv420p sortie.mp4');
-  await setFrameMode('preview');
-  lockUI(false); previewStatic();
+  withExport(async(apply,{canvas,compose})=>{
+    const zip=new JSZip();
+    for(let i=0;i<frames;i++){
+      apply(i/(frames-1), i===0);
+      await mapSettled(4000);          // on attend les tuiles, pas l'horloge
+      compose();
+      const blob=await new Promise(res=>canvas.toBlob(res,'image/png'));
+      if(!blob) throw new Error('image '+(i+1)+' illisible');
+      zip.file('frame_'+String(i).padStart(5,'0')+'.png', blob);
+      setProgress((i+1)/frames);
+      setStatus('Rendu image '+(i+1)+'/'+frames+' — '+canvas.width+'×'+canvas.height);
+    }
+    setStatus("Création de l'archive…");
+    const zipBlob=await zip.generateAsync({type:'blob'},m=>setProgress(m.percent/100));
+    downloadBlob(zipBlob, fileBase()+'-png-'+fps+'fps.zip');
+    return 'Séquence exportée. ffmpeg -framerate '+fps+
+           ' -i frame_%05d.png -c:v libx264 -pix_fmt yuv420p sortie.mp4';
+  });
 };
 
 renderTransport();
