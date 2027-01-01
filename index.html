@@ -3,12 +3,29 @@
 ===============================================================================
   CARTE TRAJET VLOG — générateur d'animation de trajet pour motion design
 ===============================================================================
-  Version courante : 2.5
-  Fichier          : carte-trajet-vlog-v2.5.html
+  Version courante : 2.6
+  Fichier          : carte-trajet-vlog-v2.6.html
 
 -------------------------------------------------------------------------------
   HISTORIQUE DES VERSIONS
 -------------------------------------------------------------------------------
+
+  v2.6  — Véhicule qui épouse la route + export 1080p / 4K
+          + Les véhicules de profil s'inclinent désormais selon la pente réelle
+            du tracé À L'ÉCRAN (calculée par projection de deux points voisins,
+            donc juste même en projection globe). Le miroir gère le sens
+            est/ouest, l'inclinaison gère le relief du tracé : la voiture pique
+            du nez dans les descentes et cabre dans les montées, sans jamais
+            se retrouver sur le toit.
+          + Inclinaison bridée et réglable au slider (0 = à plat, 45 = nerveux)
+          + Lissage temporel de l'inclinaison : sans lui, les milliers de points
+            d'un tracé routier faisaient trembler le véhicule
+          + Export en 1080p ou 4K, en 16:9 comme en 9:16
+          ! La résolution d'export ne dépendait que de la taille d'affichage du
+            cadre (~1000px de large). Le cadre est maintenant dimensionné à la
+            résolution cible réelle et seulement réduit visuellement par une
+            transformation CSS, qui n'affecte pas la définition du canvas.
+          + Débit vidéo adapté à la résolution (12 Mb/s en 1080p, 40 en 4K)
 
   v2.5  — Orientation des véhicules + personnalisation des couleurs
           ! Les véhicules vus de profil (🚗 🚂 ⛵ 🥾) ne sont plus pivotés :
@@ -155,10 +172,14 @@
   #status{font-size:12px;color:#b9beb0;min-height:16px;font-family:'IBM Plex Mono',monospace;}
 
   #stage{flex:1;min-width:320px;display:flex;align-items:center;justify-content:center;
-    background:radial-gradient(circle at 30% 20%,#10151c 0%,#0d1015 70%);padding:24px;}
-  #map-frame{width:100%;max-width:1000px;aspect-ratio:16/9;position:relative;
-    box-shadow:0 20px 60px rgba(0,0,0,.55);border-radius:10px;overflow:hidden;background:#000;}
-  #map-frame.vertical{aspect-ratio:9/16;max-width:420px;}
+    background:radial-gradient(circle at 30% 20%,#10151c 0%,#0d1015 70%);padding:24px;overflow:hidden;}
+  /* La taille du cadre est fixée en JS à la RÉSOLUTION D'EXPORT réelle.
+     On ne le réduit qu'à l'affichage via transform:scale, qui ne change pas
+     la définition du canvas — c'est ce qui permet d'exporter en 4K depuis
+     un écran plus petit. */
+  #map-frame{position:relative;box-shadow:0 20px 60px rgba(0,0,0,.55);
+    border-radius:10px;overflow:hidden;background:#000;transform-origin:center center;
+    flex:0 0 auto;}
   #map{position:absolute;inset:0;}
   .maplibregl-ctrl-attrib{font-size:9px;}
 
@@ -228,6 +249,20 @@
     </div>
 
     <div class="field">
+      <label>Résolution d'export</label>
+      <div class="segmented" id="res-buttons">
+        <button data-res="720" >720p</button>
+        <button data-res="1080" class="active">1080p</button>
+        <button data-res="2160">4K</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="max-tilt">Inclinaison du véhicule — <span id="max-tilt-val">35</span>°</label>
+      <input type="range" id="max-tilt" min="0" max="60" step="5" value="35">
+    </div>
+
+    <div class="field">
       <label>Palette</label>
       <div class="segmented" id="palette-buttons">
         <button data-pal="default" class="active">Défaut</button>
@@ -287,7 +322,7 @@
 <script>
 /* Version de l'outil — à incrémenter à chaque modification,
    et à reporter dans le bloc HISTORIQUE DES VERSIONS en tête de fichier. */
-const APP_VERSION = '2.5';
+const APP_VERSION = '2.6';
 document.getElementById('version-badge').textContent = APP_VERSION;
 
 const STYLES = {
@@ -296,21 +331,21 @@ const STYLES = {
   dark:     'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json'
 };
 /* Orientation des véhicules.
-   Deux familles, qui ne s'orientent PAS de la même façon :
-   - vue du dessus (l'avion) : on peut la faire pivoter sur 360°, elle reste lisible.
-     `base` = cap vers lequel le glyphe pointe déjà, en degrés depuis le nord.
-   - vue de profil (voiture, train, voilier, chaussure) : la pivoter au-delà de 90°
-     la met sur le toit. On la MIROITE horizontalement selon que le trajet part
-     vers l'est ou vers l'ouest. `faces` = sens vers lequel le glyphe pointe
-     naturellement dans la police.                                              */
+   `screenBase` = direction vers laquelle le glyphe pointe naturellement, en
+   degrés dans le repère écran (0 = vers la droite, -90 = vers le haut).
+   - vue du dessus (avion) : pivote librement sur 360°.
+   - vue de profil : ne pivote JAMAIS au-delà de ±maxTilt (sinon roues en l'air).
+     Le sens est/ouest est rendu par un miroir, la pente par une inclinaison. */
 const VEHICLES = {
-  '✈️': { view:'top',  base:45 },
+  '✈️': { view:'top',  screenBase:-45 },
   '🚗': { view:'side', faces:'left'  },
   '🚂': { view:'side', faces:'left'  },
   '🚐': { view:'side', faces:'left'  },
   '⛵': { view:'side', faces:'right' },
   '🥾': { view:'side', faces:'right' }
 };
+const norm180 = a => { while(a>180)a-=360; while(a<-180)a+=360; return a; };
+const clamp = (v,lo,hi) => Math.max(lo,Math.min(hi,v));
 const MODES = ['✈️','🚗','🚂','⛵','🥾'];
 const DEFAULT_MODE = '✈️';
 
@@ -377,7 +412,37 @@ async function ensureRoadRoutes(){
 
 let dep=null, arr=null, stops=[], stopCounter=0;
 let styleKey='positron', projection='globe';
-let cityZoom=9, duration=7000, cruiseBoost=0.6, descentStart=0.70;
+let cityZoom=9, duration=7000, cruiseBoost=0.6, descentStart=0.70, maxTilt=35;
+let ratio='16:9', exportHeight=1080;
+
+/* ---------- dimensions d'export ----------
+   Le canvas MapLibre fait `taille CSS x devicePixelRatio` pixels. Pour obtenir
+   exactement la résolution voulue, on donne au cadre une taille CSS de
+   cible/dpr, puis on le réduit VISUELLEMENT avec transform:scale — une
+   transformation n'affecte pas la taille de rendu, donc la définition est
+   conservée à l'export. */
+function exportDims(){
+  const h=exportHeight;
+  return ratio==='16:9'
+    ? {w:Math.round(h*16/9), h:h}
+    : {w:h===2160?2160:(h===1080?1080:720), h:h===2160?3840:(h===1080?1920:1280)};
+}
+function layoutFrame(){
+  const {w,h}=exportDims();
+  const dpr=window.devicePixelRatio||1;
+  const frame=document.getElementById('map-frame');
+  const stage=document.getElementById('stage');
+  // taille CSS qui produira exactement w x h pixels de canvas
+  const cssW=w/dpr, cssH=h/dpr;
+  frame.style.width=cssW+'px';
+  frame.style.height=cssH+'px';
+  // réduction visuelle pour tenir dans la zone d'aperçu
+  const availW=stage.clientWidth-48, availH=stage.clientHeight-48;
+  const scale=Math.min(availW/cssW, availH/cssH, 1);
+  frame.style.transform='scale('+scale+')';
+  if(map) map.resize();
+}
+window.addEventListener('resize',()=>layoutFrame());
 let map, vehicleMarker=null, labelMarkers=[];
 let animRunning=false;
 const statusEl=document.getElementById('status');
@@ -605,25 +670,38 @@ function ensureVehicle(){
   glyph.className='vehicle-glyph';
   glyph.textContent=DEFAULT_MODE;
   el.appendChild(glyph);
-  vehicleMarker=new maplibregl.Marker({element:el,rotationAlignment:'map'});
+  // rotationAlignment 'viewport' : cohérent avec l'angle écran calculé dans orientVehicle
+  vehicleMarker=new maplibregl.Marker({element:el,rotationAlignment:'viewport'});
   vehicleMarker.glyph=glyph;
   return vehicleMarker;
 }
 
-/* Applique l'orientation correcte selon la famille du véhicule. */
-function orientVehicle(veh,mode,brg){
+/* Applique l'orientation correcte selon la famille du véhicule.
+   `p1`/`p2` sont deux points géographiques voisins du tracé ; on les projette
+   à l'écran pour obtenir la pente RÉELLE telle qu'elle est vue, ce qui reste
+   valable en projection globe où le nord n'est pas toujours vers le haut. */
+let tiltState=0;   // inclinaison lissée d'une image à l'autre
+function orientVehicle(veh,mode,p1,p2,instant){
   const v=VEHICLES[mode]||VEHICLES[DEFAULT_MODE];
+  const a=map.project(p1), b=map.project(p2);
+  let dx=b.x-a.x, dy=b.y-a.y;
+  if(Math.abs(dx)<1e-6 && Math.abs(dy)<1e-6) dx=1;      // évite un angle indéfini à l'arrêt
+  const screenAngle=Math.atan2(dy,dx)*D;                 // 0 = vers la droite
+
   if(v.view==='top'){
-    veh.setRotation(brg-(v.base||0));
+    veh.setRotation(screenAngle-(v.screenBase||0));
     veh.glyph.style.transform='none';
-  }else{
-    // vue de profil : pas de rotation, on regarde juste à gauche ou à droite
-    veh.setRotation(0);
-    const goesEast=Math.sin(brg*R)>0;          // composante est/ouest du cap
-    const shouldFaceRight=goesEast;
-    const naturallyRight=(v.faces==='right');
-    veh.glyph.style.transform=(shouldFaceRight!==naturallyRight)?'scaleX(-1)':'none';
+    return;
   }
+
+  // vue de profil : miroir pour le sens, inclinaison bridée pour la pente
+  const goesRight = dx>=0;
+  const target = clamp(norm180(goesRight?screenAngle:screenAngle-180), -maxTilt, maxTilt);
+  // lissage : un tracé routier compte des milliers de points, l'angle brut tremble
+  tiltState = instant ? target : tiltState + (target-tiltState)*0.2;
+  veh.setRotation(tiltState);
+  const naturallyRight=(v.faces==='right');
+  veh.glyph.style.transform=(goesRight!==naturallyRight)?'scaleX(-1)':'none';
 }
 
 /* Un sélecteur de transport par segment. Chaque ligne = un tronçon du trajet. */
@@ -747,12 +825,14 @@ function runAnimation(onDone){
       veh.glyph.textContent=shownMode;
     }
 
-    // position + cap du véhicule
-    const eps=.004;
+    // position + orientation du véhicule
+    // pas d'échantillonnage volontairement large : sur un tracé routier, deux
+    // points consécutifs donnent un angle qui saute à chaque virage
+    const eps=.012;
     const p1=posAt(legs,Math.max(0,cruiseT-eps)).coord;
     const p2=posAt(legs,Math.min(1,cruiseT+eps)).coord;
     veh.setLngLat(cur.coord);
-    orientVehicle(veh,shownMode,bearing(p1,p2));
+    orientVehicle(veh,shownMode,p1,p2,t===0);
 
     // étiquettes révélées à mesure qu'on atteint chaque étape
     legs.forEach((l,i)=>{
@@ -837,10 +917,11 @@ seg('style-buttons',d=>{
   map.once('styledata',()=>{ addRouteLayers(); map.setProjection({type:projection}); applyColors(); previewStatic(); });
 });
 seg('proj-buttons',d=>{ projection=d.proj; map.setProjection({type:projection}); });
-seg('ratio-buttons',d=>{
-  document.getElementById('map-frame').classList.toggle('vertical',d.ratio==='9:16');
-  setTimeout(()=>map.resize(),100);
-});
+seg('ratio-buttons',d=>{ ratio=d.ratio; layoutFrame(); });
+seg('res-buttons',d=>{ exportHeight=+d.res; layoutFrame(); });
+document.getElementById('max-tilt').oninput=e=>{
+  maxTilt=+e.target.value; document.getElementById('max-tilt-val').textContent=e.target.value;
+};
 seg('palette-buttons',d=>applyPalette(d.pal));
 ['route','water','land','road'].forEach(k=>{
   document.getElementById('col-'+k).oninput=e=>setColor(k,e.target.value);
@@ -870,13 +951,15 @@ document.getElementById('export-btn').onclick=async()=>{
   if(animRunning) return;
   await ensureRoadRoutes();   // pas d'appel réseau pendant l'enregistrement
   const btn=document.getElementById('export-btn'); btn.disabled=true;
-  setStatus('Enregistrement…');
   const canvas=map.getCanvas();
   const stream=canvas.captureStream(30);
   let mime='video/webm;codecs=vp9';
   if(MediaRecorder.isTypeSupported('video/mp4')) mime='video/mp4';
   else if(!MediaRecorder.isTypeSupported(mime)) mime='video/webm';
-  const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:12000000});
+  // sans débit adapté, la 4K ressort baveuse
+  const bitrate = exportHeight>=2160 ? 40000000 : exportHeight>=1080 ? 12000000 : 6000000;
+  const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:bitrate});
+  setStatus('Enregistrement '+canvas.width+'×'+canvas.height+'…');
   const chunks=[];
   rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
   rec.onstop=()=>{
@@ -894,6 +977,7 @@ document.getElementById('export-btn').onclick=async()=>{
 };
 
 renderTransport();
+layoutFrame();
 initMap();
 </script>
 </body>
