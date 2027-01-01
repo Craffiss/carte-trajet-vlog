@@ -3,12 +3,27 @@
 ===============================================================================
   CARTE TRAJET VLOG — générateur d'animation de trajet pour motion design
 ===============================================================================
-  Version courante : 2.3
-  Fichier          : carte-trajet-vlog-v2.3.html
+  Version courante : 2.4
+  Fichier          : carte-trajet-vlog-v2.4.html
 
 -------------------------------------------------------------------------------
   HISTORIQUE DES VERSIONS
 -------------------------------------------------------------------------------
+
+  v2.4  — Itinéraires routiers réels (voiture / marche)
+          + Les segments 🚗 et 🥾 suivent le vrai réseau routier via l'API OSRM
+            (serveur de démo FOSSGIS, sans clé). Nice->Paris emprunte l'A8/A7
+            au lieu d'une ligne droite.
+          + Les segments ✈️ ⛵ 🚂 restent en orthodromie (grand cercle) : il
+            n'existe pas de service de routage public fiable pour le rail ni
+            le maritime, et le grand cercle est de toute façon correct en avion.
+          + Repli automatique sur le grand cercle si l'API ne répond pas
+          + Mise en cache des itinéraires + file d'attente à 1 requête/seconde
+            pour respecter la politique d'usage du serveur de démo
+          ! Refonte interne du modèle de segment : chaque tronçon expose
+            désormais sample(t) et poly(tMax), qu'il suive une route réelle
+            ou un grand cercle. La progression du véhicule est pondérée par la
+            longueur réelle du tracé.
 
   v2.3  — Descente anticipée + transport par segment
           ! Le rezoom démarrait une fois le véhicule arrivé (donc "après
@@ -70,6 +85,7 @@
 -------------------------------------------------------------------------------
   DÉPENDANCES (chargées depuis CDN, connexion requise)
     MapLibre GL 5.0 · fonds CARTO · géocodage Nominatim (OpenStreetMap)
+    routage routier OSRM (router.project-osrm.org, usage non commercial)
 -------------------------------------------------------------------------------
 -->
 <html lang="fr">
@@ -234,7 +250,7 @@
 <script>
 /* Version de l'outil — à incrémenter à chaque modification,
    et à reporter dans le bloc HISTORIQUE DES VERSIONS en tête de fichier. */
-const APP_VERSION = '2.3';
+const APP_VERSION = '2.4';
 document.getElementById('version-badge').textContent = APP_VERSION;
 
 const STYLES = {
@@ -245,6 +261,67 @@ const STYLES = {
 const ICON_BASE = { '✈️': -45, '⛵': -20, '🚐': 180, '🚗': 180, '🚂': 180, '🥾': 0 };
 const MODES = ['✈️','🚗','🚂','⛵','🥾'];
 const DEFAULT_MODE = '✈️';
+
+/* ---------- routage routier réel (OSRM) ----------
+   Seuls la voiture et la marche disposent d'un service de routage public
+   fiable. Le rail et le maritime n'en ont pas : ils restent en grand cercle,
+   tout comme l'avion (pour qui l'orthodromie est de toute façon la bonne
+   approximation).                                                            */
+const ROAD_PROFILES = { '🚗':'driving', '🥾':'foot' };
+const routeCache = new Map();      // clé -> tableau de [lon,lat], ou null si échec
+
+// Le serveur de démo est offert par FOSSGIS : usage non commercial,
+// 1 requête/seconde maximum. On sérialise donc les appels.
+let osrmQueue = Promise.resolve();
+function queueOsrm(fn){
+  const run = osrmQueue.then(fn);
+  osrmQueue = run.catch(()=>{}).then(()=>new Promise(r=>setTimeout(r,1100)));
+  return run;
+}
+
+const roadKey=(a,b,p)=>`${p}|${a[0].toFixed(4)},${a[1].toFixed(4)}|${b[0].toFixed(4)},${b[1].toFixed(4)}`;
+
+async function fetchRoad(a,b,profile){
+  const key=roadKey(a,b,profile);
+  if(routeCache.has(key)) return routeCache.get(key);
+  return queueOsrm(async ()=>{
+    if(routeCache.has(key)) return routeCache.get(key);
+    const url=`https://router.project-osrm.org/route/v1/${profile}/`+
+      `${a[0]},${a[1]};${b[0]},${b[1]}?overview=full&geometries=geojson`;
+    try{
+      const r=await fetch(url);
+      const j=await r.json();
+      const coords = j && j.code==='Ok' && j.routes && j.routes[0]
+        ? j.routes[0].geometry.coordinates : null;
+      const ok = coords && coords.length>1 ? coords : null;
+      routeCache.set(key, ok);
+      return ok;
+    }catch(e){
+      routeCache.set(key, null);   // repli sur le grand cercle
+      return null;
+    }
+  });
+}
+
+/* Précharge les itinéraires routiers de tous les segments concernés. */
+async function ensureRoadRoutes(){
+  const w=waypoints();
+  const jobs=[];
+  for(let i=0;i<w.length-1;i++){
+    const mode=w[i+1].mode||DEFAULT_MODE;
+    const profile=ROAD_PROFILES[mode];
+    if(!profile) continue;
+    const a=[w[i].lon,w[i].lat], b=[w[i+1].lon,w[i+1].lat];
+    if(routeCache.has(roadKey(a,b,profile))) continue;
+    jobs.push({a,b,profile});
+  }
+  if(!jobs.length) return false;
+  setStatus('Calcul de l\'itinéraire routier…');
+  for(const j of jobs) await fetchRoad(j.a,j.b,j.profile);
+  const failed = jobs.some(j=>!routeCache.get(roadKey(j.a,j.b,j.profile)));
+  setStatus(failed ? 'Itinéraire routier indisponible — tracé direct utilisé.' : '');
+  return true;
+}
 
 let dep=null, arr=null, stops=[], stopCounter=0;
 let styleKey='positron', projection='globe';
@@ -296,15 +373,70 @@ function waypoints(){
   if(arr) w.push(arr);
   return w;
 }
+/* Un segment expose deux méthodes, quelle que soit sa nature :
+     sample(t)    -> point à la fraction t du tronçon
+     poly(tMax)   -> tracé du tronçon jusqu'à la fraction tMax
+   Cela permet de mélanger routes réelles et orthodromies dans un même trajet. */
+function polyLength(coords){
+  const cum=[0];
+  for(let i=1;i<coords.length;i++) cum.push(cum[i-1]+gcDist(coords[i-1],coords[i]));
+  return cum;
+}
+function makeLeg(a,b,mode,ref){
+  const profile=ROAD_PROFILES[mode];
+  const real = profile ? routeCache.get(roadKey(a,b,profile)) : null;
+
+  if(real && real.length>1){
+    const cum=polyLength(real);
+    const total=Math.max(cum[cum.length-1],1e-9);
+    const locate=t=>{
+      const target=Math.max(0,Math.min(1,t))*total;
+      let i=1;
+      while(i<cum.length-1 && cum[i]<target) i++;
+      const seg=Math.max(cum[i]-cum[i-1],1e-12);
+      const k=(target-cum[i-1])/seg;
+      return {i,k};
+    };
+    return {
+      a,b,ref,mode,d:total,real:true,
+      sample:t=>{
+        const {i,k}=locate(t);
+        const p=real[i-1],q=real[i];
+        return [p[0]+(q[0]-p[0])*k, p[1]+(q[1]-p[1])*k];
+      },
+      poly:tMax=>{
+        if(tMax<=0) return [];
+        const {i,k}=locate(tMax);
+        const out=real.slice(0,i);
+        const p=real[i-1],q=real[i];
+        out.push([p[0]+(q[0]-p[0])*k, p[1]+(q[1]-p[1])*k]);
+        return out;
+      }
+    };
+  }
+
+  const interp=gcInterp(a,b);
+  const d=Math.max(gcDist(a,b),1e-6);
+  return {
+    a,b,ref,mode,d,real:false,
+    sample:interp,
+    poly:tMax=>{
+      if(tMax<=0) return [];
+      const N=60, steps=Math.max(1,Math.ceil(N*tMax)), out=[];
+      for(let i=0;i<=steps;i++) out.push(interp(Math.min(tMax,(i/steps)*tMax)));
+      return out;
+    }
+  };
+}
+
 function buildLegs(){
   const w=waypoints(), legs=[]; let total=0;
   for(let i=0;i<w.length-1;i++){
-    const a=[w[i].lon,w[i].lat], b=[w[i+1].lon,w[i+1].lat];
-    const d=Math.max(gcDist(a,b),1e-6);
     // le mode est porté par le point d'ARRIVÉE du segment : il reste donc
     // attaché au bon tronçon même si on insère ou retire une étape avant lui
-    legs.push({a,b,interp:gcInterp(a,b),d,ref:w[i+1],mode:w[i+1].mode||DEFAULT_MODE});
-    total+=d;
+    const mode=w[i+1].mode||DEFAULT_MODE;
+    const leg=makeLeg([w[i].lon,w[i].lat],[w[i+1].lon,w[i+1].lat],mode,w[i+1]);
+    legs.push(leg); total+=leg.d;
   }
   let c=0;
   legs.forEach(l=>{l.start=c/total;l.frac=l.d/total;c+=l.d;});
@@ -318,15 +450,14 @@ function posAt(legs,T){
       leg=l; local=l.frac>0?Math.min(1,Math.max(0,(T-l.start)/l.frac)):1; break;
     }
   }
-  return {coord:leg.interp(local),leg,local};
+  return {coord:leg.sample(local),leg,local};
 }
 function fullPath(legs,T){
-  const pts=[]; const N=60;
+  const pts=[];
   for(const l of legs){
     const upTo = T>=l.start+l.frac ? 1 : (T<=l.start ? 0 : (T-l.start)/l.frac);
     if(upTo<=0) break;
-    const steps=Math.max(1,Math.ceil(N*upTo));
-    for(let i=0;i<=steps;i++) pts.push(l.interp(Math.min(upTo, i/steps*upTo)));
+    pts.push(...l.poly(upTo));
   }
   return pts.length>1?unwrap(pts):null;
 }
@@ -400,6 +531,7 @@ function renderTransport(){
         target.mode=mode;
         [...row2.children].forEach(x=>x.classList.remove('active'));
         b.classList.add('active');
+        previewStatic();   // un mode routier déclenche le calcul de l'itinéraire réel
       };
       row2.appendChild(b);
     });
@@ -414,20 +546,25 @@ function routeBounds(){
   // qui frôle l'antiméridien produit des bornes couvrant tout le globe -> dézoom absurde.
   const legs=buildLegs();
   const pts=[];
-  legs.forEach(l=>{ for(let i=0;i<=20;i++) pts.push(l.interp(i/20)); });
+  legs.forEach(l=>{ for(let i=0;i<=20;i++) pts.push(l.sample(i/20)); });
   const u=unwrap(pts);
   const b=new maplibregl.LngLatBounds(u[0],u[0]);
   u.forEach(p=>b.extend(p));
   return b;
 }
 
-function previewStatic(){
+async function previewStatic(){
   if(animRunning) return; // ne pas perturber une animation en cours
   const w=waypoints();
   clearMarkers();
   renderTransport();
   if(w.length<2){ setRoute(null); return; }
   map.stop();
+
+  // charge les tronçons routiers manquants puis redessine avec le vrai tracé
+  await ensureRoadRoutes();
+  if(animRunning) return;
+
   const legs=buildLegs();
   setRoute(fullPath(legs,1));
   w.forEach(addLabel);
@@ -593,10 +730,15 @@ document.getElementById('cruise-zoom').oninput=e=>{
 document.getElementById('duration').oninput=e=>{
   duration=+e.target.value*1000; document.getElementById('duration-val').textContent=e.target.value;
 };
-document.getElementById('replay-btn').onclick=()=>{ if(!animRunning) runAnimation(()=>previewStatic()); };
-
-document.getElementById('export-btn').onclick=()=>{
+document.getElementById('replay-btn').onclick=async()=>{
   if(animRunning) return;
+  await ensureRoadRoutes();
+  runAnimation(()=>previewStatic());
+};
+
+document.getElementById('export-btn').onclick=async()=>{
+  if(animRunning) return;
+  await ensureRoadRoutes();   // pas d'appel réseau pendant l'enregistrement
   const btn=document.getElementById('export-btn'); btn.disabled=true;
   setStatus('Enregistrement…');
   const canvas=map.getCanvas();
